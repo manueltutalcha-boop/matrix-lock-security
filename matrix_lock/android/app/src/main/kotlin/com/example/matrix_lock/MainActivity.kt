@@ -169,11 +169,15 @@ class MainActivity : FlutterActivity() {
                             addCategory(Intent.CATEGORY_OPENABLE)
                             type = "image/*"
                         }
-                        startActivityForResult(pickIntent, REQUEST_PICK_IMAGE)
+                        try {
+                            startActivityForResult(pickIntent, REQUEST_PICK_IMAGE)
+                        } catch (e: Exception) {
+                            pendingPickResult = null
+                            result.error("PICKER_UNAVAILABLE", e.message, null)
+                        }
                     }
                     "clearWallpaperImage" -> {
-                        val file = File(filesDir, "custom_wallpaper.jpg")
-                        if (file.exists()) file.delete()
+                        deleteOldWallpapers()
                         LockConfigStore.setWallpaperPath(this@MainActivity, "")
                         result.success(true)
                     }
@@ -299,6 +303,14 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun deleteOldWallpapers() {
+        filesDir.listFiles()?.forEach { file ->
+            if (file.name.startsWith("custom_wallpaper") && file.name.endsWith(".jpg")) {
+                file.delete()
+            }
+        }
+    }
+
     private fun copyAndDownscaleImage(uri: Uri): String? {
         return try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -317,7 +329,8 @@ class MainActivity : FlutterActivity() {
                 BitmapFactory.decodeStream(it, null, decodeOpts)
             } ?: return null
 
-            val destFile = File(filesDir, "custom_wallpaper.jpg")
+            deleteOldWallpapers()
+            val destFile = File(filesDir, "custom_wallpaper_${System.currentTimeMillis()}.jpg")
             FileOutputStream(destFile).use { out ->
                 bitmap.compress(Bitmap.CompressFormat.JPEG, 88, out)
             }

@@ -95,7 +95,7 @@ class LockActivity : FlutterActivity() {
         mainHandler.removeCallbacks(bringToFrontRunnable)
         activeConfig = LockConfigStore.load(this)
         if (!isSessionUnlocked) {
-            applyLockScreenFlags(turnScreenOn = false)
+            applyDisplayOptimization()
             applyImmersiveMode()
             updateGestureExclusionRects()
             pushConfigToFlutter()
@@ -359,7 +359,10 @@ class LockActivity : FlutterActivity() {
             }
         }
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        applyDisplayOptimization()
+    }
 
+    private fun applyDisplayOptimization() {
         window.attributes = window.attributes.apply {
             val b = activeConfig.lockBrightness.toFloat()
             screenBrightness = if (b < 0f) {

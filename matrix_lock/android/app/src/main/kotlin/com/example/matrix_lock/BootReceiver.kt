@@ -10,7 +10,11 @@ class BootReceiver : BroadcastReceiver() {
         val action = intent.action ?: return
         if (action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_MY_PACKAGE_REPLACED) {
             val config = LockConfigStore.load(context)
-            UpdateScheduler.syncSchedule(context, config.autoUpdateCheckEnabled)
+            try {
+                UpdateScheduler.syncSchedule(context, config.autoUpdateCheckEnabled)
+            } catch (e: Exception) {
+                Log.w("BootReceiver", "UpdateScheduler sync skipped on $action: ${e.message}")
+            }
 
             if (config.serviceEnabled) {
                 try {
