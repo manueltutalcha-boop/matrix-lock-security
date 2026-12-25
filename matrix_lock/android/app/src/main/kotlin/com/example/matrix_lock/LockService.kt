@@ -13,7 +13,6 @@ import android.content.pm.ServiceInfo
 import android.media.AudioManager
 import android.os.Build
 import android.os.IBinder
-import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
@@ -22,15 +21,25 @@ import androidx.core.app.NotificationCompat
 class LockService : Service() {
     companion object {
         private const val TAG = "LockService"
-        const val CHANNEL_ID = "matrix_screensaver_high_channel"
+        const val SERVICE_CHANNEL_ID = "matrix_service_low"
+        const val FULLSCREEN_CHANNEL_ID = "matrix_fullscreen_alert"
+        const val UPDATES_CHANNEL_ID = "matrix_updates_channel"
         private const val LEGACY_CHANNEL_ID = "matrix_channel"
+        private const val LEGACY_HIGH_CHANNEL_ID = "matrix_screensaver_high_channel"
+
         const val FOREGROUND_NOTIFICATION_ID = 1
         const val FULL_SCREEN_NOTIFICATION_ID = 2
+        const val UPDATE_NOTIFICATION_ID = 3
+
         const val EXTRA_FROM_LOCK_SERVICE = "extra_from_lock_service"
         const val EXTRA_TURN_SCREEN_ON = "extra_turn_screen_on"
 
         private const val UNLOCK_COOLDOWN_MS = 2_500L
         private const val LAUNCH_DEBOUNCE_MS = 800L
+
+        @Volatile
+        var isRunning: Boolean = false
+            private set
 
         @Volatile
         var isSessionArmed: Boolean = false
@@ -55,30 +64,102 @@ class LockService : Service() {
             return lastUnlockElapsedMs > 0L &&
                 (SystemClock.elapsedRealtime() - lastUnlockElapsedMs) < UNLOCK_COOLDOWN_MS
         }
+
+        fun syncServiceState(context: Context, enabled: Boolean) {
+            val serviceIntent = Intent(context, LockService::class.java)
+            if (enabled) {
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        context.startForegroundService(serviceIntent)
+                    } else {
+                        context.startService(serviceIntent)
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Could not start LockService: ${e.message}")
+                }
+            } else {
+                context.stopService(serviceIntent)
+            }
+        }
+
+        fun ensureNotificationChannels(context: Context) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val notificationManager = context.getSystemService(NotificationManager::class.java) ?: return
+                notificationManager.deleteNotificationChannel(LEGACY_CHANNEL_ID)
+                notificationManager.deleteNotificationChannel(LEGACY_HIGH_CHANNEL_ID)
+
+                val serviceChannel = NotificationChannel(
+                    SERVICE_CHANNEL_ID,
+                    "Servicio Matrix Lock",
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = "Notificación discreta mientras la protección de pantalla está activa."
+                    setShowBadge(false)
+                    setSound(null, null)
+                    enableVibration(false)
+                }
+
+                val fullscreenChannel = NotificationChannel(
+                    FULLSCREEN_CHANNEL_ID,
+                    "Activación de Pantalla de Bloqueo",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "Usado como respaldo para mostrar el bloqueo cuando no hay permiso de superposición."
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                    setSound(null, null)
+                    enableVibration(false)
+                }
+
+                val updatesChannel = NotificationChannel(
+                    UPDATES_CHANNEL_ID,
+                    "Actualizaciones de Matrix Lock",
+                    NotificationManager.IMPORTANCE_DEFAULT
+                ).apply {
+                    description = "Notifica cuando hay una nueva versión disponible para mejorar la app."
+                }
+
+                notificationManager.createNotificationChannel(serviceChannel)
+                notificationManager.createNotificationChannel(fullscreenChannel)
+                notificationManager.createNotificationChannel(updatesChannel)
+            }
+        }
     }
 
     private lateinit var receiver: BroadcastReceiver
 
     override fun onCreate() {
         super.onCreate()
-        createNotificationChannel()
+        isRunning = true
+        ensureNotificationChannels(this)
         promoteToForeground()
 
         receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
+                val config = LockConfigStore.load(context)
+                if (!config.serviceEnabled) {
+                    stopSelf()
+                    return
+                }
+
                 when (intent.action) {
                     Intent.ACTION_SCREEN_OFF -> {
-                        // Solo armamos la siguiente sesión; NO encendemos la pantalla ni lanzamos Activity
                         armSession()
                     }
                     Intent.ACTION_SCREEN_ON -> {
-                        if (!isSessionArmed || isWithinUnlockCooldown() || isCallActive(context)) {
+                        if (!config.triggerOnScreenOn ||
+                            !isSessionArmed ||
+                            isWithinUnlockCooldown() ||
+                            isCallActive(context)
+                        ) {
                             return
                         }
                         launchScreensaver(context, turnScreenOn = false)
                     }
                     Intent.ACTION_POWER_CONNECTED -> {
-                        if (isWithinUnlockCooldown() || isCallActive(context)) {
+                        if (!config.triggerOnPowerConnected ||
+                            isWithinUnlockCooldown() ||
+                            isCallActive(context)
+                        ) {
                             return
                         }
                         armSession()
@@ -115,39 +196,28 @@ class LockService : Service() {
         }
         lastLaunchElapsedMs = now
 
-        val powerManager = context.getSystemService(PowerManager::class.java)
-        val wakeLock = powerManager?.newWakeLock(
-            PowerManager.PARTIAL_WAKE_LOCK,
-            "matrix_lock:ScreenStateWakeLock"
-        )
-        wakeLock?.acquire(1_500L)
+        val launchIntent = Intent(context, LockActivity::class.java).apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP
+            )
+            putExtra(EXTRA_FROM_LOCK_SERVICE, true)
+            putExtra(EXTRA_TURN_SCREEN_ON, turnScreenOn)
+        }
 
-        try {
-            val launchIntent = Intent(context, MainActivity::class.java).apply {
-                addFlags(
-                    Intent.FLAG_ACTIVITY_NEW_TASK or
-                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                        Intent.FLAG_ACTIVITY_CLEAR_TOP
-                )
-                putExtra(EXTRA_FROM_LOCK_SERVICE, true)
-                putExtra(EXTRA_TURN_SCREEN_ON, turnScreenOn)
+        var startedDirectly = false
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)) {
+            try {
+                context.startActivity(launchIntent)
+                startedDirectly = true
+            } catch (e: Exception) {
+                Log.e(TAG, "Direct startActivity failed", e)
             }
+        }
 
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
-                Settings.canDrawOverlays(context)
-            ) {
-                try {
-                    context.startActivity(launchIntent)
-                } catch (e: Exception) {
-                    Log.e(TAG, "Direct startActivity failed", e)
-                }
-            }
-
-            val pendingIntentFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            } else {
-                PendingIntent.FLAG_UPDATE_CURRENT
-            }
+        if (!startedDirectly) {
+            val pendingIntentFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             val fullScreenPendingIntent = PendingIntent.getActivity(
                 context,
                 0,
@@ -155,9 +225,9 @@ class LockService : Service() {
                 pendingIntentFlags
             )
 
-            val fullScreenNotification = NotificationCompat.Builder(context, CHANNEL_ID)
+            val fullScreenNotification = NotificationCompat.Builder(context, FULLSCREEN_CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
-                .setContentTitle("Matrix OLED Screensaver")
+                .setContentTitle("Matrix Lock")
                 .setContentText("Protector de pantalla activo")
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setCategory(NotificationCompat.CATEGORY_ALARM)
@@ -168,21 +238,22 @@ class LockService : Service() {
                 .build()
 
             val notificationManager = context.getSystemService(NotificationManager::class.java)
-            notificationManager?.cancel(FULL_SCREEN_NOTIFICATION_ID)
             notificationManager?.notify(FULL_SCREEN_NOTIFICATION_ID, fullScreenNotification)
-        } finally {
-            if (wakeLock?.isHeld == true) {
-                wakeLock.release()
-            }
         }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val config = LockConfigStore.load(this)
+        if (!config.serviceEnabled) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         promoteToForeground()
         return START_STICKY
     }
 
     override fun onDestroy() {
+        isRunning = false
         try {
             unregisterReceiver(receiver)
         } catch (_: IllegalArgumentException) {
@@ -194,29 +265,21 @@ class LockService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     private fun promoteToForeground() {
-        val launchIntent = Intent(this, MainActivity::class.java).apply {
+        val configIntent = Intent(this, MainActivity::class.java).apply {
             action = Intent.ACTION_MAIN
-            addFlags(
-                Intent.FLAG_ACTIVITY_NEW_TASK or
-                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                    Intent.FLAG_ACTIVITY_CLEAR_TOP
-            )
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
-        val pendingIntentFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        } else {
-            PendingIntent.FLAG_UPDATE_CURRENT
-        }
+        val pendingIntentFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         val contentPendingIntent = PendingIntent.getActivity(
             this,
             1,
-            launchIntent,
+            configIntent,
             pendingIntentFlags
         )
 
-        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Matrix Screensaver Activo")
-            .setContentText("Listo para encendido o carga")
+        val notification = NotificationCompat.Builder(this, SERVICE_CHANNEL_ID)
+            .setContentTitle("Matrix Lock Activo")
+            .setContentText("Toca para abrir la configuración")
             .setSmallIcon(android.R.drawable.ic_secure)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
@@ -232,25 +295,6 @@ class LockService : Service() {
             )
         } else {
             startForeground(FOREGROUND_NOTIFICATION_ID, notification)
-        }
-    }
-
-    private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val notificationManager = getSystemService(NotificationManager::class.java)
-            notificationManager?.deleteNotificationChannel(LEGACY_CHANNEL_ID)
-
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "Protector OLED Matrix",
-                NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                description = "Canal requerido para mostrar el protector OLED Matrix."
-                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-                setSound(null, null)
-                enableVibration(false)
-            }
-            notificationManager?.createNotificationChannel(channel)
         }
     }
 }
