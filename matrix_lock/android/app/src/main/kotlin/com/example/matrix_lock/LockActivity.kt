@@ -36,6 +36,7 @@ class LockActivity : FlutterFragmentActivity() {
         const val EXTRA_TARGET_PACKAGE = "extra_target_package"
         const val EXTRA_LAUNCH_ON_UNLOCK = "extra_launch_on_unlock"
         const val EXTRA_SHIELD_NOTIF_ID = "extra_shield_notif_id"
+        const val EXTRA_START_RECOVERY = "extra_start_recovery"
 
         const val MODE_SCREEN_LOCK = "screen_lock"
         const val MODE_APP_LOCK = "app_lock"
@@ -59,6 +60,7 @@ class LockActivity : FlutterFragmentActivity() {
     private var targetPackage: String? = null
     private var launchTargetOnUnlock: Boolean = false
     private var shieldNotifId: Int = -1
+    private var startRecoveryOnOpen: Boolean = false
 
     private var isSessionUnlocked = false
     private var biometricPromptActive = false
@@ -83,6 +85,7 @@ class LockActivity : FlutterFragmentActivity() {
     }
 
     private fun applyIntentState(intent: Intent?, fromOnCreate: Boolean) {
+        AppLockOverlayController.dismiss(this)
         val fromLockService = intent?.getBooleanExtra(LockService.EXTRA_FROM_LOCK_SERVICE, false) == true
         val incomingMode = intent?.getStringExtra(EXTRA_LOCK_MODE) ?: MODE_SCREEN_LOCK
 
@@ -99,6 +102,7 @@ class LockActivity : FlutterFragmentActivity() {
         targetPackage = intent?.getStringExtra(EXTRA_TARGET_PACKAGE)?.takeIf { it.isNotBlank() }
         launchTargetOnUnlock = intent?.getBooleanExtra(EXTRA_LAUNCH_ON_UNLOCK, false) == true
         shieldNotifId = intent?.getIntExtra(EXTRA_SHIELD_NOTIF_ID, -1) ?: -1
+        startRecoveryOnOpen = intent?.getBooleanExtra(EXTRA_START_RECOVERY, false) == true
 
         activeConfig = LockConfigStore.load(this)
         if (lockMode == MODE_SCREEN_LOCK && !fromLockService) {
@@ -445,6 +449,10 @@ class LockActivity : FlutterFragmentActivity() {
                             result.success(mapOf("success" to success, "error" to error))
                         }
                     }
+                    "consumeStartRecovery" -> {
+                        startRecoveryOnOpen = false
+                        result.success(true)
+                    }
                     "resetCredentials" -> {
                         val args = call.arguments as? Map<*, *>
                         val newPattern = (args?.get("newPattern") as? List<*>)
@@ -486,6 +494,7 @@ class LockActivity : FlutterFragmentActivity() {
             put("targetAppColor", resolvedAppColor)
             put("shieldedAlerts", HiddenNotificationRegistry.getActiveAlerts())
             put("biometricAvailable", BiometricHelper.canAuthenticate(this@LockActivity))
+            put("startRecovery", startRecoveryOnOpen)
         }
     }
 

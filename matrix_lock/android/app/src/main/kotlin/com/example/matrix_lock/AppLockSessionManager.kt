@@ -3,13 +3,11 @@ package com.example.matrix_lock
 import android.os.SystemClock
 
 /**
- * Tracks temporary per-app unlock state so that EVERY time the user exits,
- * minimizes, switches away from, or closes a protected app, it is re-locked
- * immediately with zero stale grace window.
+ * Tracks temporary per-app unlock state with zero false revocations while using the app
+ * and instant re-lock the exact moment the user exits or switches to Home / another app.
  */
 object AppLockSessionManager {
-    private const val NOTIF_LAUNCH_MAX_WAIT_MS = 1_400L
-    private const val BENEATH_TRANSITION_MS = 280L
+    private const val EXTERNAL_LAUNCH_WAIT_MS = 1_200L
 
     @Volatile
     private var unlockedPackage: String? = null
@@ -21,22 +19,22 @@ object AppLockSessionManager {
     private var hasEnteredUnlockedApp: Boolean = false
 
     @Volatile
-    private var launchedFromNotification: Boolean = false
+    private var launchedFromExternal: Boolean = false
 
     @Volatile
-    private var lastLockedPromptPkg: String? = null
+    private var lastActivityPromptPkg: String? = null
 
     @Volatile
-    private var lastLockedPromptMs: Long = 0L
+    private var lastActivityPromptMs: Long = 0L
 
     @Synchronized
     fun markUnlocked(packageName: String, launchedFromExternal: Boolean = false) {
         unlockedPackage = packageName
         unlockedAtMs = SystemClock.elapsedRealtime()
-        launchedFromNotification = launchedFromExternal
+        this.launchedFromExternal = launchedFromExternal
         hasEnteredUnlockedApp = !launchedFromExternal
-        lastLockedPromptPkg = null
-        lastLockedPromptMs = 0L
+        lastActivityPromptPkg = null
+        lastActivityPromptMs = 0L
     }
 
     @Synchronized
@@ -47,73 +45,27 @@ object AppLockSessionManager {
     @Synchronized
     fun getUnlockedPackage(): String? = unlockedPackage
 
-    @Synchronized
-    fun markEnteredIfMatches(packageName: String) {
-        if (unlockedPackage == packageName) {
-            hasEnteredUnlockedApp = true
-        }
-    }
-
     /**
-     * Called when a non-ignored foreground app or launcher becomes active.
-     * Immediately revokes the unlocked app once the user exits or switches away.
+     * Called with the authoritative focused/active application package (excluding IMEs & SystemUI).
+     * Revokes unlock IMMEDIATELY whenever the user leaves the unlocked app for Home, Recents, or another app.
      */
     @Synchronized
-    fun onForegroundAppChanged(newPackage: String) {
+    fun onActiveAppChanged(activePackage: String) {
         val currentUnlocked = unlockedPackage ?: return
-        if (newPackage == currentUnlocked) {
+        if (activePackage == currentUnlocked) {
             hasEnteredUnlockedApp = true
             return
         }
 
-        val elapsed = SystemClock.elapsedRealtime() - unlockedAtMs
-        if (launchedFromNotification && !hasEnteredUnlockedApp && elapsed < NOTIF_LAUNCH_MAX_WAIT_MS) {
-            // Waiting briefly for the notification PendingIntent to bring target app to front
-            return
-        }
-        if (!launchedFromNotification && elapsed < BENEATH_TRANSITION_MS) {
-            // Brief window while LockActivity finishes moveTaskToBack animation
-            return
+        if (launchedFromExternal && !hasEnteredUnlockedApp) {
+            val elapsed = SystemClock.elapsedRealtime() - unlockedAtMs
+            if (elapsed < EXTERNAL_LAUNCH_WAIT_MS) {
+                return
+            }
         }
 
+        // User left the unlocked app -> re-lock IMMEDIATELY!
         revokeUnlocked()
-    }
-
-    /**
-     * Called on TYPE_WINDOWS_CHANGED with the set of currently visible TYPE_APPLICATION
-     * packages (excluding SystemUI, keyboards, and our own package).
-     * If our lock screen is NOT covering the display and the unlocked app is no longer
-     * the active visible app (e.g. user went Home or swiped it away in Recents), revoke immediately!
-     */
-    @Synchronized
-    fun onVisibleApplicationWindowsChanged(
-        topAppPackage: String?,
-        visibleAppPackages: Set<String>,
-        ownAppVisible: Boolean
-    ) {
-        val currentUnlocked = unlockedPackage ?: return
-        if (ownAppVisible) {
-            // LockActivity is still animating out
-            return
-        }
-
-        if (topAppPackage == currentUnlocked) {
-            hasEnteredUnlockedApp = true
-            return
-        }
-
-        val elapsed = SystemClock.elapsedRealtime() - unlockedAtMs
-        if (launchedFromNotification && !hasEnteredUnlockedApp && elapsed < NOTIF_LAUNCH_MAX_WAIT_MS) {
-            return
-        }
-        if (!launchedFromNotification && elapsed < BENEATH_TRANSITION_MS) {
-            return
-        }
-
-        // If the unlocked app is no longer on top (or no longer visible at all), re-lock immediately!
-        if (topAppPackage != currentUnlocked || currentUnlocked !in visibleAppPackages) {
-            revokeUnlocked()
-        }
     }
 
     @Synchronized
@@ -121,19 +73,19 @@ object AppLockSessionManager {
         unlockedPackage = null
         unlockedAtMs = 0L
         hasEnteredUnlockedApp = false
-        launchedFromNotification = false
-        lastLockedPromptPkg = null
-        lastLockedPromptMs = 0L
+        launchedFromExternal = false
+        lastActivityPromptPkg = null
+        lastActivityPromptMs = 0L
     }
 
     @Synchronized
-    fun shouldDebounceLockPrompt(packageName: String): Boolean {
+    fun shouldDebounceActivityFallback(packageName: String): Boolean {
         val now = SystemClock.elapsedRealtime()
-        if (lastLockedPromptPkg == packageName && (now - lastLockedPromptMs) < 700L) {
+        if (lastActivityPromptPkg == packageName && (now - lastActivityPromptMs) < 700L) {
             return true
         }
-        lastLockedPromptPkg = packageName
-        lastLockedPromptMs = now
+        lastActivityPromptPkg = packageName
+        lastActivityPromptMs = now
         return false
     }
 

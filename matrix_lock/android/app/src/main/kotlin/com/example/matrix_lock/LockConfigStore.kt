@@ -151,15 +151,23 @@ object LockConfigStore {
     private const val KEY_GITHUB_REPO = "github_repo"
     private const val KEY_LAST_NOTIFIED_VERSION = "last_notified_version_code"
 
+    @Volatile
+    private var cachedConfig: LockConfig? = null
+
     private fun prefs(context: Context): SharedPreferences {
         return context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     }
 
     fun load(context: Context): LockConfig {
+        cachedConfig?.let { return it }
+        return reloadFromDisk(context)
+    }
+
+    private fun reloadFromDisk(context: Context): LockConfig {
         val p = prefs(context)
         val question = p.getString(KEY_RECOVERY_QUESTION, "") ?: ""
         val answerHash = p.getString(KEY_RECOVERY_ANSWER_HASH, "") ?: ""
-        return LockConfig(
+        val loaded = LockConfig(
             serviceEnabled = p.getBoolean(KEY_SERVICE_ENABLED, true),
             triggerOnScreenOn = p.getBoolean(KEY_TRIGGER_SCREEN_ON, true),
             triggerOnPowerConnected = p.getBoolean(KEY_TRIGGER_POWER, true),
@@ -199,6 +207,8 @@ object LockConfigStore {
                 ?.takeIf { it.isNotBlank() } ?: LockConfig.DEFAULT_GITHUB_REPO,
             lastNotifiedVersionCode = p.getLong(KEY_LAST_NOTIFIED_VERSION, 0L)
         )
+        cachedConfig = loaded
+        return loaded
     }
 
     fun saveFromMap(context: Context, map: Map<*, *>): LockConfig {
@@ -283,7 +293,7 @@ object LockConfigStore {
         (map["githubRepo"] as? String)?.let { if (it.isNotBlank()) editor.putString(KEY_GITHUB_REPO, it.trim()) }
 
         editor.apply()
-        return load(context)
+        return reloadFromDisk(context)
     }
 
     fun setRecoveryQuestion(context: Context, question: String, rawAnswer: String): Boolean {
@@ -294,6 +304,7 @@ object LockConfigStore {
             .putString(KEY_RECOVERY_QUESTION, cleanQuestion)
             .putString(KEY_RECOVERY_ANSWER_HASH, hashAnswer(cleanAnswer))
             .apply()
+        reloadFromDisk(context)
         return true
     }
 
@@ -302,6 +313,7 @@ object LockConfigStore {
             .remove(KEY_RECOVERY_QUESTION)
             .remove(KEY_RECOVERY_ANSWER_HASH)
             .apply()
+        reloadFromDisk(context)
     }
 
     fun verifyRecoveryAnswer(context: Context, rawAnswer: String): Boolean {
@@ -339,15 +351,17 @@ object LockConfigStore {
             }
         }
         editor.apply()
-        return load(context)
+        return reloadFromDisk(context)
     }
 
     fun setWallpaperPath(context: Context, path: String) {
         prefs(context).edit().putString(KEY_WALLPAPER_PATH, path).apply()
+        reloadFromDisk(context)
     }
 
     fun setLastNotifiedVersionCode(context: Context, versionCode: Long) {
         prefs(context).edit().putLong(KEY_LAST_NOTIFIED_VERSION, versionCode).apply()
+        reloadFromDisk(context)
     }
 
     private fun normalizeAnswer(raw: String): String {

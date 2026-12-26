@@ -154,6 +154,7 @@ class LockService : Service() {
         isRunning = true
         ensureNotificationChannels(this)
         promoteToForeground()
+        NotificationShieldService.requestRebindIfPermitted(this)
 
         receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
@@ -165,6 +166,7 @@ class LockService : Service() {
 
                 when (intent.action) {
                     Intent.ACTION_SCREEN_OFF -> {
+                        AppLockOverlayController.dismiss(context)
                         AppLockSessionManager.clearAll()
                         armSession()
                     }

@@ -283,6 +283,89 @@ class PlatformBridge {
     }
   }
 
+  static Future<bool> consumeLaunchAppLockFlag() async {
+    try {
+      return await channel.invokeMethod<bool>('consumeLaunchAppLockFlag') ??
+          false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  static Future<void> consumeStartRecovery() async {
+    try {
+      await channel.invokeMethod<void>('consumeStartRecovery');
+    } on MissingPluginException {
+      // Ignored in headless tests
+    }
+  }
+
+  static Future<ShortcutStatus> getShortcutStatus() async {
+    try {
+      final result = await channel.invokeMethod<Object?>('getShortcutStatus');
+      if (result is Map<Object?, Object?>) {
+        return ShortcutStatus.fromMap(result);
+      }
+    } on MissingPluginException {
+      // Fallback for tests
+    }
+    return const ShortcutStatus();
+  }
+
+  static Future<ShortcutStatus> setDeviceLockShortcut(bool enabled) async {
+    try {
+      final result = await channel.invokeMethod<Object?>(
+        'setDeviceLockShortcut',
+        enabled,
+      );
+      if (result is Map<Object?, Object?>) {
+        return ShortcutStatus.fromMap(result);
+      }
+    } on MissingPluginException {
+      return ShortcutStatus(deviceLock: enabled);
+    }
+    return ShortcutStatus(deviceLock: enabled);
+  }
+
+  static Future<ShortcutStatus> setAppLockShortcut(bool enabled) async {
+    try {
+      final result = await channel.invokeMethod<Object?>(
+        'setAppLockShortcut',
+        enabled,
+      );
+      if (result is Map<Object?, Object?>) {
+        return ShortcutStatus.fromMap(result);
+      }
+    } on MissingPluginException {
+      return ShortcutStatus(appLock: enabled);
+    }
+    return ShortcutStatus(appLock: enabled);
+  }
+
+  static Future<bool> pinDeviceLockShortcut() async {
+    try {
+      return await channel.invokeMethod<bool>('pinDeviceLockShortcut') ?? false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  static Future<bool> pinAppLockShortcut() async {
+    try {
+      return await channel.invokeMethod<bool>('pinAppLockShortcut') ?? false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  static Future<bool> openExternalUrl(String url) async {
+    try {
+      return await channel.invokeMethod<bool>('openExternalUrl', url) ?? false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
   static Future<UpdateInfo> checkForUpdates() async {
     try {
       final result = await channel.invokeMethod<Object?>('checkForUpdates');
@@ -292,9 +375,9 @@ class PlatformBridge {
     } on MissingPluginException {
       return const UpdateInfo(
         available: false,
-        currentVersion: '1.2.0',
-        currentCode: 4,
-        latestVersion: '1.2.0',
+        currentVersion: '1.3.0',
+        currentCode: 6,
+        latestVersion: '1.3.0',
         releaseNotes: '',
         downloadUrl: '',
         htmlUrl: '',
@@ -304,9 +387,9 @@ class PlatformBridge {
     }
     return const UpdateInfo(
       available: false,
-      currentVersion: '1.2.0',
-      currentCode: 4,
-      latestVersion: '1.2.0',
+      currentVersion: '1.3.0',
+      currentCode: 6,
+      latestVersion: '1.3.0',
       releaseNotes: '',
       downloadUrl: '',
       htmlUrl: '',

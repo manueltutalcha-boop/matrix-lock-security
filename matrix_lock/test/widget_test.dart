@@ -25,6 +25,13 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Matrix Config'), findsOneWidget);
+    expect(find.text('Accesos directos en el teléfono'), findsOneWidget);
+
+    await tester.scrollUntilVisible(
+      find.text('Bloquear apps protegidas'),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
     expect(find.text('Bloquear apps protegidas'), findsOneWidget);
 
     await tester.scrollUntilVisible(
@@ -397,22 +404,124 @@ void main() {
     expect(find.text('WhatsApp'), findsNothing);
   });
 
-  testWidgets('ConfigScreen shows developer footer at bottom', (
-    WidgetTester tester,
-  ) async {
-    await tester.pumpWidget(
-      const MaterialApp(home: ConfigScreen(initialConfig: LockConfig())),
-    );
-    await tester.pumpAndSettle();
+  testWidgets(
+    'ConfigScreen shows MC Digital Solutions / Manuel Criollo footer with direct Instagram and WhatsApp links (no Facebook)',
+    (WidgetTester tester) async {
+      final openedUrls = <String>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(PlatformBridge.channel, (call) async {
+            if (call.method == 'openExternalUrl') {
+              openedUrls.add(call.arguments as String);
+              return true;
+            }
+            return null;
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(PlatformBridge.channel, null),
+      );
 
-    await tester.scrollUntilVisible(
-      find.text('Desarrollado por Manuel Tutalcha'),
-      300,
-      scrollable: find.byType(Scrollable).first,
-    );
-    expect(find.text('Desarrollado por Manuel Tutalcha'), findsOneWidget);
-    expect(find.text('Matrix Lock Security'), findsOneWidget);
-  });
+      await tester.pumpWidget(
+        const MaterialApp(home: ConfigScreen(initialConfig: LockConfig())),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.scrollUntilVisible(
+        find.text('Matrix Lock Security • v1.3.0'),
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.ensureVisible(find.text('Matrix Lock Security • v1.3.0'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('MC Digital Solutions'), findsOneWidget);
+      expect(find.text('Manuel Criollo'), findsOneWidget);
+      expect(find.text('Contacto: +57 322 6406370'), findsOneWidget);
+      expect(find.text('Instagram  •  @mcdigitalsolutions23'), findsOneWidget);
+      expect(find.text('WhatsApp  •  +57 322 6406370'), findsOneWidget);
+      expect(find.textContaining('Facebook'), findsNothing);
+
+      await tester.ensureVisible(
+        find.text('Instagram  •  @mcdigitalsolutions23'),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Instagram  •  @mcdigitalsolutions23'));
+      await tester.pump();
+
+      await tester.ensureVisible(find.text('WhatsApp  •  +57 322 6406370'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('WhatsApp  •  +57 322 6406370'));
+      await tester.pump();
+
+      expect(openedUrls, [
+        'https://www.instagram.com/mcdigitalsolutions23?bqrl=NmF3MWgxOXFpb2l2',
+        'https://wa.me/573226406370',
+      ]);
+    },
+  );
+
+  testWidgets(
+    'ConfigScreen toggles and pins Bloquear Pantalla and Bloquear Apps shortcuts',
+    (WidgetTester tester) async {
+      bool? lastDeviceLockToggle;
+      bool? lastAppLockToggle;
+      var pinnedDevice = false;
+      var pinnedApp = false;
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(PlatformBridge.channel, (call) async {
+            switch (call.method) {
+              case 'setDeviceLockShortcut':
+                lastDeviceLockToggle = call.arguments as bool;
+                return {'deviceLock': lastDeviceLockToggle, 'appLock': true};
+              case 'setAppLockShortcut':
+                lastAppLockToggle = call.arguments as bool;
+                return {
+                  'deviceLock': lastDeviceLockToggle ?? true,
+                  'appLock': lastAppLockToggle,
+                };
+              case 'pinDeviceLockShortcut':
+                pinnedDevice = true;
+                return true;
+              case 'pinAppLockShortcut':
+                pinnedApp = true;
+                return true;
+            }
+            return null;
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(PlatformBridge.channel, null),
+      );
+
+      await tester.pumpWidget(
+        const MaterialApp(home: ConfigScreen(initialConfig: LockConfig())),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.drag(find.byType(ListView), const Offset(0, -180));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Acceso directo: Bloquear Pantalla'));
+      await tester.pumpAndSettle();
+      expect(lastDeviceLockToggle, isFalse);
+
+      await tester.tap(find.text('Fijar en Inicio').first);
+      await tester.pumpAndSettle();
+      expect(pinnedDevice, isTrue);
+
+      await tester.drag(find.byType(ListView), const Offset(0, -180));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Acceso directo: Bloquear Apps'));
+      await tester.pumpAndSettle();
+      expect(lastAppLockToggle, isFalse);
+
+      await tester.tap(find.text('Fijar en Inicio').last);
+      await tester.pumpAndSettle();
+      expect(pinnedApp, isTrue);
+    },
+  );
 
   testWidgets('Update popup offers Actualizar / Más tarde and auto-closes after 5s', (
     WidgetTester tester,
@@ -420,9 +529,9 @@ void main() {
     bool? dialogResult;
     const info = UpdateInfo(
       available: true,
-      currentVersion: '1.2.0',
-      currentCode: 4,
-      latestVersion: '1.2.1',
+      currentVersion: '1.3.0',
+      currentCode: 6,
+      latestVersion: '1.3.1',
       releaseNotes: 'Mejoras de bloqueo y notificaciones.',
       downloadUrl: 'https://example.com/app.apk',
       htmlUrl: 'https://example.com/release',

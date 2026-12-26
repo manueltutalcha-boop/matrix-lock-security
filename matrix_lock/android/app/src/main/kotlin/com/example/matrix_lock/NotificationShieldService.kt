@@ -68,6 +68,17 @@ class NotificationShieldService : NotificationListenerService() {
                 mainHandler.removeCallbacks(runnable)
             }
         }
+
+        fun requestRebindIfPermitted(context: Context) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isPermissionGranted(context)) {
+                try {
+                    requestRebind(
+                        android.content.ComponentName(context, NotificationShieldService::class.java)
+                    )
+                } catch (_: Exception) {
+                }
+            }
+        }
     }
 
     override fun onListenerConnected() {
@@ -97,6 +108,11 @@ class NotificationShieldService : NotificationListenerService() {
 
         val config = LockConfigStore.load(this)
         if (!config.hideNotificationsForLockedApps || pkg !in config.lockedApps) {
+            return
+        }
+
+        // Do not hide or replace live notifications while the user is actively inside the unlocked app
+        if (AppLockSessionManager.isTemporarilyUnlocked(pkg) && !AppLockOverlayController.isShowing()) {
             return
         }
 

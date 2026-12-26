@@ -173,11 +173,12 @@ class LockConfig {
     this.targetAppName = '',
     this.targetAppColorValue = 0xFF00FF41,
     this.shieldedAlerts = const [],
+    this.startRecovery = false,
     this.autoUpdateCheckEnabled = true,
     this.githubOwner = 'manueltutalcha-boop',
     this.githubRepo = 'matrix-lock-security',
-    this.appVersionName = '1.2.0',
-    this.appVersionCode = 4,
+    this.appVersionName = '1.3.0',
+    this.appVersionCode = 6,
     this.serviceRunning = false,
   });
 
@@ -218,6 +219,7 @@ class LockConfig {
   final String targetAppName;
   final int targetAppColorValue;
   final List<ShieldedAlert> shieldedAlerts;
+  final bool startRecovery;
   final bool autoUpdateCheckEnabled;
   final String githubOwner;
   final String githubRepo;
@@ -344,11 +346,12 @@ class LockConfig {
           (map['targetAppColor'] as num?)?.toInt() ??
           ((map['matrixColor'] as num?)?.toInt() ?? 0xFF00FF41),
       shieldedAlerts: alertsList,
+      startRecovery: map['startRecovery'] as bool? ?? false,
       autoUpdateCheckEnabled: map['autoUpdateCheckEnabled'] as bool? ?? true,
       githubOwner: map['githubOwner'] as String? ?? 'manueltutalcha-boop',
       githubRepo: map['githubRepo'] as String? ?? 'matrix-lock-security',
-      appVersionName: map['appVersionName'] as String? ?? '1.2.0',
-      appVersionCode: (map['appVersionCode'] as num?)?.toInt() ?? 4,
+      appVersionName: map['appVersionName'] as String? ?? '1.3.0',
+      appVersionCode: (map['appVersionCode'] as num?)?.toInt() ?? 6,
       serviceRunning: map['serviceRunning'] as bool? ?? false,
     );
   }
@@ -391,6 +394,7 @@ class LockConfig {
     String? targetAppName,
     int? targetAppColorValue,
     List<ShieldedAlert>? shieldedAlerts,
+    bool? startRecovery,
     bool? autoUpdateCheckEnabled,
     String? githubOwner,
     String? githubRepo,
@@ -440,6 +444,7 @@ class LockConfig {
       targetAppName: targetAppName ?? this.targetAppName,
       targetAppColorValue: targetAppColorValue ?? this.targetAppColorValue,
       shieldedAlerts: shieldedAlerts ?? this.shieldedAlerts,
+      startRecovery: startRecovery ?? this.startRecovery,
       autoUpdateCheckEnabled:
           autoUpdateCheckEnabled ?? this.autoUpdateCheckEnabled,
       githubOwner: githubOwner ?? this.githubOwner,
@@ -484,6 +489,27 @@ class LockConfig {
     'githubOwner': githubOwner,
     'githubRepo': githubRepo,
   };
+}
+
+class ShortcutStatus {
+  const ShortcutStatus({this.deviceLock = true, this.appLock = true});
+
+  final bool deviceLock;
+  final bool appLock;
+
+  factory ShortcutStatus.fromMap(Map<Object?, Object?> map) {
+    return ShortcutStatus(
+      deviceLock: map['deviceLock'] as bool? ?? true,
+      appLock: map['appLock'] as bool? ?? true,
+    );
+  }
+
+  ShortcutStatus copyWith({bool? deviceLock, bool? appLock}) {
+    return ShortcutStatus(
+      deviceLock: deviceLock ?? this.deviceLock,
+      appLock: appLock ?? this.appLock,
+    );
+  }
 }
 
 class PermissionStatus {
@@ -549,9 +575,9 @@ class UpdateInfo {
   factory UpdateInfo.fromMap(Map<Object?, Object?> map) {
     return UpdateInfo(
       available: map['available'] as bool? ?? false,
-      currentVersion: map['currentVersion'] as String? ?? '1.2.0',
-      currentCode: (map['currentCode'] as num?)?.toInt() ?? 4,
-      latestVersion: map['latestVersion'] as String? ?? '1.2.0',
+      currentVersion: map['currentVersion'] as String? ?? '1.3.0',
+      currentCode: (map['currentCode'] as num?)?.toInt() ?? 6,
+      latestVersion: map['latestVersion'] as String? ?? '1.3.0',
       releaseNotes: map['releaseNotes'] as String? ?? '',
       downloadUrl: map['downloadUrl'] as String? ?? '',
       htmlUrl: map['htmlUrl'] as String? ?? '',

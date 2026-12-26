@@ -42,14 +42,20 @@ class _ConfigScreenState extends State<ConfigScreen> {
     '¿Cuál es el segundo nombre de tu mamá?',
   ];
 
+  static const String _instagramUrl =
+      'https://www.instagram.com/mcdigitalsolutions23?bqrl=NmF3MWgxOXFpb2l2';
+  static const String _whatsappUrl = 'https://wa.me/573226406370';
+
   final ScrollController _scrollController = ScrollController();
   final GlobalKey _updatesSectionKey = GlobalKey();
 
   LockConfig _config = const LockConfig();
   PermissionStatus _permissions = const PermissionStatus();
+  ShortcutStatus _shortcuts = const ShortcutStatus();
   bool _loading = true;
   bool _configUnlocked = false;
   bool _guardError = false;
+  bool _pendingOpenAppLock = false;
 
   UpdateInfo? _updateInfo;
   bool _checkingUpdates = false;
@@ -80,6 +86,8 @@ class _ConfigScreenState extends State<ConfigScreen> {
       PlatformBridge.getConfig(),
       PlatformBridge.getPermissionStatus(),
       PlatformBridge.consumeLaunchUpdateFlag(),
+      PlatformBridge.getShortcutStatus(),
+      PlatformBridge.consumeLaunchAppLockFlag(),
     ]);
     if (!mounted) return;
 
@@ -87,15 +95,23 @@ class _ConfigScreenState extends State<ConfigScreen> {
     final permissions = results[1] as PermissionStatus;
     final launchedToUpdates =
         (results[2] as bool) || widget.openUpdatesOnStart;
+    final shortcuts = results[3] as ShortcutStatus;
+    final launchedToAppLock = results[4] as bool;
 
     setState(() {
       _config = config;
       _permissions = permissions;
+      _shortcuts = shortcuts;
       _configUnlocked = !config.protectConfig;
+      _pendingOpenAppLock = launchedToAppLock && config.protectConfig;
       _loading = false;
     });
 
-    if (launchedToUpdates) {
+    if (launchedToAppLock && !config.protectConfig) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_openAppPicker());
+      });
+    } else if (launchedToUpdates) {
       await _checkForUpdates(scrollToSection: true);
     } else if (config.autoUpdateCheckEnabled) {
       unawaited(_checkForUpdates(silentIfUpToDate: true));
@@ -127,6 +143,13 @@ class _ConfigScreenState extends State<ConfigScreen> {
       case 'onOpenUpdatesRequested':
         await _checkForUpdates(scrollToSection: true);
         break;
+      case 'onOpenAppLockRequested':
+        if (_configUnlocked) {
+          unawaited(_openAppPicker());
+        } else {
+          _pendingOpenAppLock = true;
+        }
+        break;
     }
     return null;
   }
@@ -140,9 +163,66 @@ class _ConfigScreenState extends State<ConfigScreen> {
   }
 
   Future<void> _refreshPermissions() async {
-    final perms = await PlatformBridge.getPermissionStatus();
+    final results = await Future.wait([
+      PlatformBridge.getPermissionStatus(),
+      PlatformBridge.getShortcutStatus(),
+    ]);
     if (mounted) {
-      setState(() => _permissions = perms);
+      setState(() {
+        _permissions = results[0] as PermissionStatus;
+        _shortcuts = results[1] as ShortcutStatus;
+      });
+    }
+  }
+
+  Future<void> _toggleDeviceLockShortcut(bool enabled) async {
+    setState(() => _shortcuts = _shortcuts.copyWith(deviceLock: enabled));
+    final updated = await PlatformBridge.setDeviceLockShortcut(enabled);
+    if (!mounted) return;
+    setState(() => _shortcuts = updated);
+    _showSnack(
+      enabled
+          ? 'Acceso directo "Bloquear Pantalla" agregado al menú de apps'
+          : 'Acceso directo "Bloquear Pantalla" quitado del menú de apps',
+    );
+  }
+
+  Future<void> _toggleAppLockShortcut(bool enabled) async {
+    setState(() => _shortcuts = _shortcuts.copyWith(appLock: enabled));
+    final updated = await PlatformBridge.setAppLockShortcut(enabled);
+    if (!mounted) return;
+    setState(() => _shortcuts = updated);
+    _showSnack(
+      enabled
+          ? 'Acceso directo "Bloquear Apps" agregado al menú de apps'
+          : 'Acceso directo "Bloquear Apps" quitado del menú de apps',
+    );
+  }
+
+  Future<void> _pinDeviceLockShortcut() async {
+    final ok = await PlatformBridge.pinDeviceLockShortcut();
+    if (!mounted) return;
+    _showSnack(
+      ok
+          ? 'Se envió el acceso "Bloquear Pantalla" a tu pantalla de inicio'
+          : 'Tu launcher no permite fijarlo automáticamente; actívalo arriba en el menú de apps',
+    );
+  }
+
+  Future<void> _pinAppLockShortcut() async {
+    final ok = await PlatformBridge.pinAppLockShortcut();
+    if (!mounted) return;
+    _showSnack(
+      ok
+          ? 'Se envió el acceso "Bloquear Apps" a tu pantalla de inicio'
+          : 'Tu launcher no permite fijarlo automáticamente; actívalo arriba en el menú de apps',
+    );
+  }
+
+  Future<void> _openExternalUrl(String url) async {
+    final opened = await PlatformBridge.openExternalUrl(url);
+    if (!opened && mounted) {
+      _showSnack('No se pudo abrir el enlace en este dispositivo');
     }
   }
 
@@ -306,11 +386,7 @@ class _ConfigScreenState extends State<ConfigScreen> {
     if (recovered && mounted) {
       final refreshed = await PlatformBridge.getConfig();
       if (!mounted) return;
-      setState(() {
-        _config = refreshed;
-        _configUnlocked = true;
-        _guardError = false;
-      });
+      _onGuardUnlocked(refreshedConfig: refreshed);
     }
   }
 
@@ -780,10 +856,7 @@ class _ConfigScreenState extends State<ConfigScreen> {
                     isError: _guardError,
                     onPatternComplete: (attempt) {
                       if (_listsEqual(attempt, _config.configPattern)) {
-                        setState(() {
-                          _configUnlocked = true;
-                          _guardError = false;
-                        });
+                        _onGuardUnlocked();
                       } else {
                         HapticFeedback.heavyImpact();
                         setState(() => _guardError = true);
@@ -798,10 +871,7 @@ class _ConfigScreenState extends State<ConfigScreen> {
                     title: 'PIN de Configuración',
                     onPinSubmitted: (pin) {
                       if (pin == _config.configPin) {
-                        setState(() {
-                          _configUnlocked = true;
-                          _guardError = false;
-                        });
+                        _onGuardUnlocked();
                       } else {
                         HapticFeedback.heavyImpact();
                         setState(() => _guardError = true);
@@ -824,6 +894,21 @@ class _ConfigScreenState extends State<ConfigScreen> {
     );
   }
 
+  void _onGuardUnlocked({LockConfig? refreshedConfig}) {
+    final openPicker = _pendingOpenAppLock;
+    setState(() {
+      if (refreshedConfig != null) _config = refreshedConfig;
+      _configUnlocked = true;
+      _guardError = false;
+      _pendingOpenAppLock = false;
+    });
+    if (openPicker) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_openAppPicker());
+      });
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_loading) {
@@ -843,7 +928,23 @@ class _ConfigScreenState extends State<ConfigScreen> {
       backgroundColor: Colors.black,
       appBar: AppBar(
         backgroundColor: const Color(0xFF090D09),
-        title: const Text('Matrix Config'),
+        title: Row(
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(6),
+              child: Image.asset(
+                'assets/mc_logo.png',
+                width: 26,
+                height: 26,
+                fit: BoxFit.contain,
+                errorBuilder: (_, _, _) =>
+                    Icon(Icons.shield_outlined, size: 22, color: accent),
+              ),
+            ),
+            const SizedBox(width: 10),
+            const Text('Matrix Config'),
+          ],
+        ),
         actions: [
           if (_config.protectConfig)
             IconButton(
@@ -865,6 +966,12 @@ class _ConfigScreenState extends State<ConfigScreen> {
           if (_updateInfo != null && _updateInfo!.available)
             _buildUpdateBanner(accent),
           _buildHeroStatusCard(accent),
+          const SizedBox(height: 16),
+          _buildSectionHeader(
+            'Accesos directos en el teléfono',
+            Icons.shortcut,
+          ),
+          _buildShortcutsCard(accent),
           const SizedBox(height: 16),
           _buildSectionHeader(
             'Bloqueo de apps y notificaciones privadas',
@@ -1161,8 +1268,8 @@ class _ConfigScreenState extends State<ConfigScreen> {
               ),
               subtitle: Text(
                 _config.serviceEnabled
-                    ? 'Usa el ícono "Matrix Lock" para bloquear al instante o enciende la pantalla.'
-                    : 'El bloqueo automático está pausado. Aún puedes usar el ícono "Matrix Lock".',
+                    ? 'Usa el acceso directo "Bloquear Pantalla" para bloquear al instante o enciende la pantalla.'
+                    : 'El bloqueo automático está pausado. Aún puedes usar el acceso directo "Bloquear Pantalla".',
                 style: const TextStyle(color: Colors.white60, fontSize: 12.5),
               ),
               value: _config.serviceEnabled,
@@ -1185,6 +1292,79 @@ class _ConfigScreenState extends State<ConfigScreen> {
                   'Activar bloqueo ahora (Vista previa)',
                   style: TextStyle(fontWeight: FontWeight.bold),
                 ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildShortcutsCard(Color accent) {
+    return Card(
+      color: const Color(0xFF111611),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Agrega o quita los íconos de acceso rápido en tu menú de apps, o fíjalos directamente en tu pantalla de inicio.',
+              style: TextStyle(color: Colors.white70, fontSize: 12.5),
+            ),
+            const SizedBox(height: 10),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              secondary: const Icon(
+                Icons.screen_lock_portrait,
+                color: Color(0xFF00FF41),
+              ),
+              title: const Text(
+                'Acceso directo: Bloquear Pantalla',
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
+              subtitle: const Text(
+                'Bloquea tu dispositivo al instante con un toque',
+                style: TextStyle(color: Colors.white60, fontSize: 12),
+              ),
+              value: _shortcuts.deviceLock,
+              activeThumbColor: accent,
+              onChanged: _toggleDeviceLockShortcut,
+            ),
+            Align(
+              alignment: Alignment.centerRight,
+              child: OutlinedButton.icon(
+                onPressed: _pinDeviceLockShortcut,
+                icon: const Icon(Icons.add_to_home_screen, size: 16),
+                label: const Text('Fijar en Inicio'),
+              ),
+            ),
+            const Divider(height: 20, color: Colors.white12),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              secondary: const Icon(
+                Icons.app_blocking_outlined,
+                color: Color(0xFF00E5FF),
+              ),
+              title: const Text(
+                'Acceso directo: Bloquear Apps',
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
+              subtitle: const Text(
+                'Abre directo la lista para proteger o desproteger apps',
+                style: TextStyle(color: Colors.white60, fontSize: 12),
+              ),
+              value: _shortcuts.appLock,
+              activeThumbColor: accent,
+              onChanged: _toggleAppLockShortcut,
+            ),
+            Align(
+              alignment: Alignment.centerRight,
+              child: OutlinedButton.icon(
+                onPressed: _pinAppLockShortcut,
+                icon: const Icon(Icons.add_to_home_screen, size: 16),
+                label: const Text('Fijar en Inicio'),
               ),
             ),
           ],
@@ -1813,32 +1993,103 @@ class _ConfigScreenState extends State<ConfigScreen> {
 
   Widget _buildDeveloperFooter(Color accent) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 18),
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 20),
       decoration: BoxDecoration(
         color: const Color(0xFF0A0E0A),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: accent.withValues(alpha: 0.22)),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: accent.withValues(alpha: 0.28)),
       ),
       child: Column(
         children: [
-          Icon(Icons.shield_outlined, color: accent, size: 24),
-          const SizedBox(height: 6),
+          Container(
+            width: 66,
+            height: 66,
+            padding: const EdgeInsets.all(6),
+            decoration: BoxDecoration(
+              color: Colors.black,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: Colors.white12),
+            ),
+            child: Image.asset(
+              'assets/mc_logo.png',
+              fit: BoxFit.contain,
+              errorBuilder: (_, _, _) =>
+                  Icon(Icons.shield_outlined, color: accent, size: 32),
+            ),
+          ),
+          const SizedBox(height: 12),
           const Text(
-            'Matrix Lock Security',
+            'MC Digital Solutions',
             style: TextStyle(
               fontWeight: FontWeight.bold,
-              fontSize: 14,
+              fontSize: 16,
               letterSpacing: 0.4,
             ),
           ),
           const SizedBox(height: 4),
           const Text(
-            'Desarrollado por Manuel Tutalcha',
+            'Manuel Criollo',
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: 14,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            'Contacto: +57 322 6406370',
             style: TextStyle(color: Colors.white70, fontSize: 12.5),
           ),
-          const SizedBox(height: 2),
+          const SizedBox(height: 14),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                foregroundColor: const Color(0xFFFF6B9D),
+                side: const BorderSide(color: Color(0x99E1306C)),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 12,
+                ),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+              onPressed: () => _openExternalUrl(_instagramUrl),
+              icon: const Icon(Icons.camera_alt_outlined, size: 19),
+              label: const Text(
+                'Instagram  •  @mcdigitalsolutions23',
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xFF1A3A24),
+                foregroundColor: const Color(0xFF25D366),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 12,
+                ),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  side: const BorderSide(color: Color(0x9925D366)),
+                ),
+              ),
+              onPressed: () => _openExternalUrl(_whatsappUrl),
+              icon: const Icon(Icons.chat_bubble_outline, size: 19),
+              label: const Text(
+                'WhatsApp  •  +57 322 6406370',
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
           Text(
-            'v${_config.appVersionName} • Colombia • @manueltutalcha-boop',
+            'Matrix Lock Security • v${_config.appVersionName}',
             style: const TextStyle(color: Colors.white38, fontSize: 11.5),
             textAlign: TextAlign.center,
           ),

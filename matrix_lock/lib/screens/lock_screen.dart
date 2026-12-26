@@ -29,6 +29,7 @@ class _MatrixLockScreenState extends State<MatrixLockScreen>
   List<ShieldedAlert> _alerts = const [];
   bool _pinPromptVisible = false;
   bool _unlockError = false;
+  bool _recoveryDialogOpen = false;
   int _failedAttempts = 0;
   Timer? _errorResetTimer;
 
@@ -39,12 +40,26 @@ class _MatrixLockScreenState extends State<MatrixLockScreen>
     if (widget.initialConfig != null) {
       _config = widget.initialConfig!;
       _alerts = _config.shieldedAlerts;
+      _maybeTriggerRecovery(_config);
     } else {
       _loadConfig();
     }
 
     PlatformBridge.channel.setMethodCallHandler(_onNativeCall);
     _focusNode.requestFocus();
+  }
+
+  void _maybeTriggerRecovery(LockConfig config) {
+    if (!config.startRecovery || _recoveryDialogOpen) return;
+    _recoveryDialogOpen = true;
+    PlatformBridge.consumeStartRecovery();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _openRecovery(alreadyMarkedOpen: true);
+      } else {
+        _recoveryDialogOpen = false;
+      }
+    });
   }
 
   Future<dynamic> _onNativeCall(MethodCall call) async {
@@ -61,6 +76,7 @@ class _MatrixLockScreenState extends State<MatrixLockScreen>
           _failedAttempts = 0;
           _volumeHistory.clear();
         });
+        _maybeTriggerRecovery(updated);
       }
     } else if (call.method == 'onShieldedAlertsUpdated' &&
         call.arguments is List) {
@@ -82,6 +98,7 @@ class _MatrixLockScreenState extends State<MatrixLockScreen>
       _config = loaded;
       _alerts = loaded.shieldedAlerts;
     });
+    _maybeTriggerRecovery(loaded);
   }
 
   @override
@@ -184,25 +201,31 @@ class _MatrixLockScreenState extends State<MatrixLockScreen>
     }
   }
 
-  Future<void> _openRecovery() async {
-    final accent = Color(
-      _config.isAppLockMode
-          ? _config.targetAppColorValue
-          : _config.matrixColorValue,
-    );
-    final preferPattern = _config.isAppLockMode
-        ? _config.appUnlockMethod == AppUnlockMethod.pattern
-        : _config.unlockMethod == UnlockMethod.pattern;
+  Future<void> _openRecovery({bool alreadyMarkedOpen = false}) async {
+    if (!alreadyMarkedOpen && _recoveryDialogOpen) return;
+    _recoveryDialogOpen = true;
+    try {
+      final accent = Color(
+        _config.isAppLockMode
+            ? _config.targetAppColorValue
+            : _config.matrixColorValue,
+      );
+      final preferPattern = _config.isAppLockMode
+          ? _config.appUnlockMethod == AppUnlockMethod.pattern
+          : _config.unlockMethod == UnlockMethod.pattern;
 
-    final recovered = await showRecoveryDialog(
-      context,
-      config: _config,
-      resetConfigGuard: false,
-      accentColor: accent,
-      preferPatternReset: preferPattern,
-    );
-    if (recovered && mounted) {
-      _dismissScreensaver();
+      final recovered = await showRecoveryDialog(
+        context,
+        config: _config,
+        resetConfigGuard: false,
+        accentColor: accent,
+        preferPatternReset: preferPattern,
+      );
+      if (recovered && mounted) {
+        _dismissScreensaver();
+      }
+    } finally {
+      _recoveryDialogOpen = false;
     }
   }
 
