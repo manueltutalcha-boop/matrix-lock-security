@@ -15,14 +15,14 @@ import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.view.KeyEvent
-import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.Executors
 
-class MainActivity : FlutterActivity() {
+class MainActivity : FlutterFragmentActivity() {
     companion object {
         private const val APP_CHANNEL = "com.manueltutalcha.matrixlock/app"
         private const val REQUEST_NOTIFICATION_PERMISSION = 1001
@@ -117,9 +117,15 @@ class MainActivity : FlutterActivity() {
                         result.success(buildConfigPayload(updated))
                     }
                     "getPermissionStatus" -> result.success(buildPermissionStatus())
+                    "getInstalledApps" -> {
+                        ioExecutor.execute {
+                            val apps = InstalledAppsHelper.listLaunchableApps(this@MainActivity)
+                            mainHandler.post { result.success(apps) }
+                        }
+                    }
                     "requestOverlayPermission" -> {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this@MainActivity)) {
-                            startActivity(
+                            safeStartActivity(
                                 Intent(
                                     Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                                     Uri.parse("package:$packageName")
@@ -146,7 +152,7 @@ class MainActivity : FlutterActivity() {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
                             !packageManager.canRequestPackageInstalls()
                         ) {
-                            startActivity(
+                            safeStartActivity(
                                 Intent(
                                     Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                                     Uri.parse("package:$packageName")
@@ -155,9 +161,67 @@ class MainActivity : FlutterActivity() {
                         }
                         result.success(true)
                     }
+                    "requestAccessibilityPermission" -> {
+                        safeStartActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        result.success(true)
+                    }
+                    "requestNotificationListenerPermission" -> {
+                        safeStartActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                        result.success(true)
+                    }
+                    "openAppDetailsSettings" -> {
+                        safeStartActivity(
+                            Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:$packageName")
+                            )
+                        )
+                        result.success(true)
+                    }
                     "requestBatteryOptimizationExemption" -> {
                         openBatteryOptimizationSettings()
                         result.success(true)
+                    }
+                    "setRecoveryQuestion" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val question = args?.get("question") as? String ?: ""
+                        val answer = args?.get("answer") as? String ?: ""
+                        val ok = LockConfigStore.setRecoveryQuestion(this@MainActivity, question, answer)
+                        result.success(if (ok) buildConfigPayload() else null)
+                    }
+                    "clearRecoveryQuestion" -> {
+                        LockConfigStore.clearRecoveryQuestion(this@MainActivity)
+                        result.success(buildConfigPayload())
+                    }
+                    "verifyRecoveryAnswer" -> {
+                        val answer = call.arguments as? String ?: ""
+                        result.success(LockConfigStore.verifyRecoveryAnswer(this@MainActivity, answer))
+                    }
+                    "canUseBiometric" -> {
+                        result.success(BiometricHelper.canAuthenticate(this@MainActivity))
+                    }
+                    "authenticateBiometric" -> {
+                        BiometricHelper.authenticate(
+                            activity = this@MainActivity,
+                            title = "Recuperar acceso a Configuración",
+                            subtitle = "Usa tu huella dactilar para ingresar y cambiar tu clave"
+                        ) { success, error ->
+                            result.success(mapOf("success" to success, "error" to error))
+                        }
+                    }
+                    "resetCredentials" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val newPattern = (args?.get("newPattern") as? List<*>)
+                            ?.mapNotNull { (it as? Number)?.toInt() }
+                        val newPin = args?.get("newPin") as? String
+                        val resetConfig = args?.get("resetConfigGuard") as? Boolean ?: false
+                        val updated = LockConfigStore.resetCredentials(
+                            this@MainActivity,
+                            newPattern = newPattern,
+                            newPin = newPin,
+                            resetConfigGuard = resetConfig
+                        )
+                        result.success(buildConfigPayload(updated))
                     }
                     "pickWallpaperImage" -> {
                         if (pendingPickResult != null) {
@@ -185,6 +249,7 @@ class MainActivity : FlutterActivity() {
                         LockService.armSession()
                         val lockIntent = Intent(this@MainActivity, LockActivity::class.java).apply {
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                            putExtra(LockActivity.EXTRA_LOCK_MODE, LockActivity.MODE_SCREEN_LOCK)
                         }
                         startActivity(lockIntent)
                         result.success(true)
@@ -238,12 +303,20 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun safeStartActivity(intent: Intent) {
+        try {
+            startActivity(intent)
+        } catch (_: Exception) {
+        }
+    }
+
     private fun buildConfigPayload(config: LockConfig = LockConfigStore.load(this)): Map<String, Any> {
         val (versionName, versionCode) = UpdateManager.getInstalledVersion(this)
         return config.toMap().toMutableMap().apply {
             put("appVersionName", versionName)
             put("appVersionCode", versionCode)
             put("serviceRunning", LockService.isRunning)
+            put("biometricAvailable", BiometricHelper.canAuthenticate(this@MainActivity))
         }
     }
 
@@ -256,12 +329,18 @@ class MainActivity : FlutterActivity() {
         val powerManager = getSystemService(PowerManager::class.java)
         val batteryIgnored = Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
             powerManager?.isIgnoringBatteryOptimizations(packageName) == true
+        val accessibility = AppLockAccessibilityService.isServiceEnabled(this)
+        val notificationListener = NotificationShieldService.isPermissionGranted(this)
+        val biometricAvailable = BiometricHelper.canAuthenticate(this)
 
         return mapOf(
             "overlay" to overlay,
             "notifications" to notifications,
             "installPackages" to installPackages,
             "batteryIgnored" to batteryIgnored,
+            "accessibility" to accessibility,
+            "notificationListener" to notificationListener,
+            "biometricAvailable" to biometricAvailable,
             "serviceRunning" to LockService.isRunning
         )
     }
@@ -273,11 +352,7 @@ class MainActivity : FlutterActivity() {
         } else {
             Intent(Settings.ACTION_SETTINGS)
         }
-        try {
-            startActivity(intent)
-        } catch (_: Exception) {
-            // Fallback silently if device OEM lacks this screen
-        }
+        safeStartActivity(intent)
     }
 
     @Deprecated("Deprecated in Java")

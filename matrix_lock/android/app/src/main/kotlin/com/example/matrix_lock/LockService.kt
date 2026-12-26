@@ -24,6 +24,8 @@ class LockService : Service() {
         const val SERVICE_CHANNEL_ID = "matrix_service_low"
         const val FULLSCREEN_CHANNEL_ID = "matrix_fullscreen_alert"
         const val UPDATES_CHANNEL_ID = "matrix_updates_channel"
+        const val SHIELD_MSG_CHANNEL_ID = "matrix_shield_msg_channel"
+        const val SHIELD_CALL_CHANNEL_ID = "matrix_shield_call_channel"
         private const val LEGACY_CHANNEL_ID = "matrix_channel"
         private const val LEGACY_HIGH_CHANNEL_ID = "matrix_screensaver_high_channel"
 
@@ -118,9 +120,29 @@ class LockService : Service() {
                     description = "Notifica cuando hay una nueva versión disponible para mejorar la app."
                 }
 
+                val shieldMsgChannel = NotificationChannel(
+                    SHIELD_MSG_CHANNEL_ID,
+                    "Notificaciones privadas",
+                    NotificationManager.IMPORTANCE_DEFAULT
+                ).apply {
+                    description = "Muestra alertas ocultas con el color de cada app protegida."
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                }
+
+                val shieldCallChannel = NotificationChannel(
+                    SHIELD_CALL_CHANNEL_ID,
+                    "Llamadas privadas (punto intermitente)",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "Avisa llamadas de apps protegidas con punto de color parpadeante."
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                }
+
                 notificationManager.createNotificationChannel(serviceChannel)
                 notificationManager.createNotificationChannel(fullscreenChannel)
                 notificationManager.createNotificationChannel(updatesChannel)
+                notificationManager.createNotificationChannel(shieldMsgChannel)
+                notificationManager.createNotificationChannel(shieldCallChannel)
             }
         }
     }
@@ -143,6 +165,7 @@ class LockService : Service() {
 
                 when (intent.action) {
                     Intent.ACTION_SCREEN_OFF -> {
+                        AppLockSessionManager.clearAll()
                         armSession()
                     }
                     Intent.ACTION_SCREEN_ON -> {

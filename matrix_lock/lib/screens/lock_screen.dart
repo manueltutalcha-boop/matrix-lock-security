@@ -9,6 +9,7 @@ import '../services/platform_bridge.dart';
 import '../widgets/matrix_atlas_effect.dart';
 import '../widgets/pattern_lock_grid.dart';
 import '../widgets/pin_pad_overlay.dart';
+import '../widgets/recovery_dialog.dart';
 
 class MatrixLockScreen extends StatefulWidget {
   const MatrixLockScreen({super.key, this.initialConfig});
@@ -25,8 +26,10 @@ class _MatrixLockScreenState extends State<MatrixLockScreen>
   final List<LogicalKeyboardKey> _volumeHistory = [];
 
   LockConfig _config = const LockConfig();
+  List<ShieldedAlert> _alerts = const [];
   bool _pinPromptVisible = false;
   bool _unlockError = false;
+  int _failedAttempts = 0;
   Timer? _errorResetTimer;
 
   @override
@@ -35,6 +38,7 @@ class _MatrixLockScreenState extends State<MatrixLockScreen>
     WidgetsBinding.instance.addObserver(this);
     if (widget.initialConfig != null) {
       _config = widget.initialConfig!;
+      _alerts = _config.shieldedAlerts;
     } else {
       _loadConfig();
     }
@@ -51,10 +55,21 @@ class _MatrixLockScreenState extends State<MatrixLockScreen>
       if (mounted) {
         setState(() {
           _config = updated;
+          _alerts = updated.shieldedAlerts;
           _pinPromptVisible = false;
           _unlockError = false;
+          _failedAttempts = 0;
           _volumeHistory.clear();
         });
+      }
+    } else if (call.method == 'onShieldedAlertsUpdated' &&
+        call.arguments is List) {
+      final parsed = (call.arguments as List)
+          .whereType<Map>()
+          .map((e) => ShieldedAlert.fromMap(Map<Object?, Object?>.from(e)))
+          .toList();
+      if (mounted) {
+        setState(() => _alerts = parsed);
       }
     }
     return null;
@@ -63,7 +78,10 @@ class _MatrixLockScreenState extends State<MatrixLockScreen>
   Future<void> _loadConfig() async {
     final loaded = await PlatformBridge.getConfig();
     if (!mounted) return;
-    setState(() => _config = loaded);
+    setState(() {
+      _config = loaded;
+      _alerts = loaded.shieldedAlerts;
+    });
   }
 
   @override
@@ -87,7 +105,7 @@ class _MatrixLockScreenState extends State<MatrixLockScreen>
   }
 
   KeyEventResult _onKeyEvent(FocusNode node, KeyEvent event) {
-    if (_config.unlockMethod != UnlockMethod.volume) {
+    if (_config.isAppLockMode || _config.unlockMethod != UnlockMethod.volume) {
       return KeyEventResult.ignored;
     }
 
@@ -123,15 +141,18 @@ class _MatrixLockScreenState extends State<MatrixLockScreen>
 
   void _dismissScreensaver() {
     _volumeHistory.clear();
+    _failedAttempts = 0;
     HapticFeedback.mediumImpact();
     PlatformBridge.unlockScreen();
-    SystemNavigator.pop();
   }
 
   void _triggerError() {
     HapticFeedback.heavyImpact();
     _errorResetTimer?.cancel();
-    setState(() => _unlockError = true);
+    setState(() {
+      _unlockError = true;
+      _failedAttempts++;
+    });
     _errorResetTimer = Timer(const Duration(milliseconds: 900), () {
       if (mounted) setState(() => _unlockError = false);
     });
@@ -160,6 +181,28 @@ class _MatrixLockScreenState extends State<MatrixLockScreen>
       _dismissScreensaver();
     } else {
       _triggerError();
+    }
+  }
+
+  Future<void> _openRecovery() async {
+    final accent = Color(
+      _config.isAppLockMode
+          ? _config.targetAppColorValue
+          : _config.matrixColorValue,
+    );
+    final preferPattern = _config.isAppLockMode
+        ? _config.appUnlockMethod == AppUnlockMethod.pattern
+        : _config.unlockMethod == UnlockMethod.pattern;
+
+    final recovered = await showRecoveryDialog(
+      context,
+      config: _config,
+      resetConfigGuard: false,
+      accentColor: accent,
+      preferPatternReset: preferPattern,
+    );
+    if (recovered && mounted) {
+      _dismissScreensaver();
     }
   }
 
@@ -194,6 +237,96 @@ class _MatrixLockScreenState extends State<MatrixLockScreen>
     }
   }
 
+  Widget _buildAppLockBody() {
+    final accent = Color(_config.targetAppColorValue);
+    final usePattern = _config.appUnlockMethod == AppUnlockMethod.pattern;
+
+    return ColoredBox(
+      color: Colors.black,
+      child: SafeArea(
+        child: Column(
+          children: [
+            const SizedBox(height: 28),
+            // Discreet colored indicator dot representing the protected app
+            Container(
+              width: 18,
+              height: 18,
+              decoration: BoxDecoration(
+                color: accent,
+                shape: BoxShape.circle,
+                boxShadow: [
+                  BoxShadow(
+                    color: accent.withValues(alpha: 0.6),
+                    blurRadius: 14,
+                    spreadRadius: 2,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              _unlockError ? 'Clave incorrecta' : 'Acceso protegido',
+              style: TextStyle(
+                color: _unlockError ? Colors.redAccent : Colors.white70,
+                fontSize: 16,
+                fontWeight: FontWeight.w600,
+                letterSpacing: 0.6,
+              ),
+            ),
+            const Spacer(),
+            if (usePattern)
+              PatternLockGrid(
+                hiddenMode: _config.patternHidden,
+                accentColor: accent,
+                isError: _unlockError,
+                dimension: _config.patternHidden ? 320 : 280,
+                onPatternComplete: _onPatternAttempt,
+              )
+            else
+              PinPadOverlay(
+                expectedLength: _config.pinCode.length,
+                accentColor: accent,
+                hasError: _unlockError,
+                title: 'Ingresa tu PIN',
+                onPinSubmitted: _onPinAttempt,
+              ),
+            const Spacer(),
+            Padding(
+              padding: const EdgeInsets.only(bottom: 20, left: 24, right: 24),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  TextButton.icon(
+                    onPressed: PlatformBridge.cancelAppLock,
+                    icon: const Icon(
+                      Icons.home_outlined,
+                      size: 18,
+                      color: Colors.white54,
+                    ),
+                    label: const Text(
+                      'Salir',
+                      style: TextStyle(color: Colors.white54),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: _openRecovery,
+                    child: Text(
+                      '¿Olvidaste tu clave?',
+                      style: TextStyle(
+                        color: accent.withValues(alpha: 0.85),
+                        fontSize: 13,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildUnlockLayer() {
     final accent = Color(_config.matrixColorValue);
     switch (_config.unlockMethod) {
@@ -211,14 +344,39 @@ class _MatrixLockScreenState extends State<MatrixLockScreen>
         );
 
       case UnlockMethod.pattern:
-        return Center(
-          child: PatternLockGrid(
-            hiddenMode: _config.patternHidden,
-            accentColor: accent,
-            isError: _unlockError,
-            dimension: _config.patternHidden ? 340 : 280,
-            onPatternComplete: _onPatternAttempt,
-          ),
+        final showRecoveryLink =
+            !_config.patternHidden || _failedAttempts >= 2;
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            Center(
+              child: PatternLockGrid(
+                hiddenMode: _config.patternHidden,
+                accentColor: accent,
+                isError: _unlockError,
+                dimension: _config.patternHidden ? 340 : 280,
+                onPatternComplete: _onPatternAttempt,
+              ),
+            ),
+            if (showRecoveryLink)
+              Positioned(
+                bottom: 24,
+                left: 0,
+                right: 0,
+                child: Center(
+                  child: TextButton(
+                    onPressed: _openRecovery,
+                    child: Text(
+                      '¿Olvidaste tu patrón?',
+                      style: TextStyle(
+                        color: Colors.white.withValues(alpha: 0.55),
+                        fontSize: 13,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
         );
 
       case UnlockMethod.longPress:
@@ -246,11 +404,24 @@ class _MatrixLockScreenState extends State<MatrixLockScreen>
             child: Center(
               child: GestureDetector(
                 onTap: () {},
-                child: PinPadOverlay(
-                  expectedLength: _config.pinCode.length,
-                  accentColor: accent,
-                  hasError: _unlockError,
-                  onPinSubmitted: _onPinAttempt,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    PinPadOverlay(
+                      expectedLength: _config.pinCode.length,
+                      accentColor: accent,
+                      hasError: _unlockError,
+                      onPinSubmitted: _onPinAttempt,
+                    ),
+                    const SizedBox(height: 14),
+                    TextButton(
+                      onPressed: _openRecovery,
+                      child: const Text(
+                        '¿Olvidaste tu PIN?',
+                        style: TextStyle(color: Colors.white60, fontSize: 13),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -265,17 +436,171 @@ class _MatrixLockScreenState extends State<MatrixLockScreen>
       canPop: false,
       child: Scaffold(
         backgroundColor: Colors.black,
-        body: Focus(
-          focusNode: _focusNode,
-          autofocus: true,
-          onKeyEvent: _onKeyEvent,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              _buildBackground(),
-              _buildUnlockLayer(),
-            ],
+        body: _config.isAppLockMode
+            ? _buildAppLockBody()
+            : Focus(
+                focusNode: _focusNode,
+                autofocus: true,
+                onKeyEvent: _onKeyEvent,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    _buildBackground(),
+                    _buildUnlockLayer(),
+                    if (_alerts.isNotEmpty)
+                      Positioned(
+                        top: 44,
+                        left: 16,
+                        right: 16,
+                        child: _ShieldedAlertsOverlay(
+                          alerts: _alerts,
+                          onAlertTap: (alert) {
+                            PlatformBridge.openShieldedAlert(alert.packageName);
+                          },
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+      ),
+    );
+  }
+}
+
+class _ShieldedAlertsOverlay extends StatelessWidget {
+  const _ShieldedAlertsOverlay({
+    required this.alerts,
+    required this.onAlertTap,
+  });
+
+  final List<ShieldedAlert> alerts;
+  final ValueChanged<ShieldedAlert> onAlertTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: alerts.take(4).map((alert) {
+        final dotColor = Color(alert.colorValue);
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: GestureDetector(
+            onTap: () => onAlertTap(alert),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              decoration: BoxDecoration(
+                color: const Color(0xCC0A0A0A),
+                borderRadius: BorderRadius.circular(24),
+                border: Border.all(
+                  color: dotColor.withValues(alpha: 0.45),
+                  width: 1,
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _AlertDot(color: dotColor, blinking: alert.isCall),
+                  const SizedBox(width: 10),
+                  const Text(
+                    'Notificación',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w500,
+                      letterSpacing: 0.3,
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
+        );
+      }).toList(),
+    );
+  }
+}
+
+class _AlertDot extends StatefulWidget {
+  const _AlertDot({required this.color, required this.blinking});
+
+  final Color color;
+  final bool blinking;
+
+  @override
+  State<_AlertDot> createState() => _AlertDotState();
+}
+
+class _AlertDotState extends State<_AlertDot>
+    with SingleTickerProviderStateMixin {
+  AnimationController? _blinkController;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncBlinking();
+  }
+
+  @override
+  void didUpdateWidget(covariant _AlertDot oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.blinking != widget.blinking) {
+      _syncBlinking();
+    }
+  }
+
+  void _syncBlinking() {
+    if (widget.blinking) {
+      _blinkController ??= AnimationController(
+        vsync: this,
+        duration: const Duration(milliseconds: 520),
+      )..repeat(reverse: true);
+    } else {
+      _blinkController?.dispose();
+      _blinkController = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _blinkController?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = _blinkController;
+    if (controller == null) {
+      return Container(
+        width: 11,
+        height: 11,
+        decoration: BoxDecoration(
+          color: widget.color,
+          shape: BoxShape.circle,
+          boxShadow: [
+            BoxShadow(
+              color: widget.color.withValues(alpha: 0.7),
+              blurRadius: 6,
+            ),
+          ],
+        ),
+      );
+    }
+
+    return FadeTransition(
+      opacity: Tween<double>(begin: 0.15, end: 1.0).animate(controller),
+      child: Container(
+        width: 12,
+        height: 12,
+        decoration: BoxDecoration(
+          color: widget.color,
+          shape: BoxShape.circle,
+          boxShadow: [
+            BoxShadow(
+              color: widget.color.withValues(alpha: 0.85),
+              blurRadius: 10,
+              spreadRadius: 1,
+            ),
+          ],
         ),
       ),
     );

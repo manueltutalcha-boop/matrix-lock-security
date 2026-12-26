@@ -44,3 +44,6 @@
     public <init>();
     *;
 }
+
+# AndroidX Biometric internal fragments & ViewModel
+-keep class androidx.biometric.** { *; }

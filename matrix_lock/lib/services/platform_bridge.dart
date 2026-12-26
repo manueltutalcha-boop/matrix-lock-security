@@ -2,6 +2,13 @@ import 'package:flutter/services.dart';
 
 import '../models/lock_config.dart';
 
+class BiometricAuthResult {
+  const BiometricAuthResult({required this.success, this.error});
+
+  final bool success;
+  final String? error;
+}
+
 class PlatformBridge {
   PlatformBridge._();
 
@@ -52,6 +59,25 @@ class PlatformBridge {
     return const PermissionStatus();
   }
 
+  static Future<List<InstalledAppInfo>> getInstalledApps() async {
+    try {
+      final result = await channel.invokeMethod<Object?>('getInstalledApps');
+      if (result is List) {
+        return result
+            .whereType<Map>()
+            .map(
+              (item) => InstalledAppInfo.fromMap(
+                Map<Object?, Object?>.from(item),
+              ),
+            )
+            .toList();
+      }
+    } on MissingPluginException {
+      // Fallback for tests
+    }
+    return const [];
+  }
+
   static Future<void> requestOverlayPermission() async {
     try {
       await channel.invokeMethod<void>('requestOverlayPermission');
@@ -79,12 +105,117 @@ class PlatformBridge {
     }
   }
 
+  static Future<void> requestAccessibilityPermission() async {
+    try {
+      await channel.invokeMethod<void>('requestAccessibilityPermission');
+    } on MissingPluginException {
+      // Ignored in headless tests
+    }
+  }
+
+  static Future<void> requestNotificationListenerPermission() async {
+    try {
+      await channel.invokeMethod<void>('requestNotificationListenerPermission');
+    } on MissingPluginException {
+      // Ignored in headless tests
+    }
+  }
+
+  static Future<void> openAppDetailsSettings() async {
+    try {
+      await channel.invokeMethod<void>('openAppDetailsSettings');
+    } on MissingPluginException {
+      // Ignored in headless tests
+    }
+  }
+
   static Future<void> requestBatteryOptimizationExemption() async {
     try {
       await channel.invokeMethod<void>('requestBatteryOptimizationExemption');
     } on MissingPluginException {
       // Ignored in headless tests
     }
+  }
+
+  static Future<LockConfig?> setRecoveryQuestion({
+    required String question,
+    required String answer,
+  }) async {
+    try {
+      final result = await channel.invokeMethod<Object?>(
+        'setRecoveryQuestion',
+        {'question': question, 'answer': answer},
+      );
+      if (result is Map<Object?, Object?>) {
+        return LockConfig.fromMap(result);
+      }
+    } on MissingPluginException {
+      // Ignored in headless tests
+    }
+    return null;
+  }
+
+  static Future<LockConfig?> clearRecoveryQuestion() async {
+    try {
+      final result = await channel.invokeMethod<Object?>(
+        'clearRecoveryQuestion',
+      );
+      if (result is Map<Object?, Object?>) {
+        return LockConfig.fromMap(result);
+      }
+    } on MissingPluginException {
+      // Ignored in headless tests
+    }
+    return null;
+  }
+
+  static Future<bool> verifyRecoveryAnswer(String answer) async {
+    try {
+      return await channel.invokeMethod<bool>('verifyRecoveryAnswer', answer) ??
+          false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  static Future<BiometricAuthResult> authenticateBiometric() async {
+    try {
+      final result = await channel.invokeMethod<Object?>(
+        'authenticateBiometric',
+      );
+      if (result is Map<Object?, Object?>) {
+        return BiometricAuthResult(
+          success: result['success'] as bool? ?? false,
+          error: result['error'] as String?,
+        );
+      }
+    } on MissingPluginException {
+      return const BiometricAuthResult(success: false, error: 'No disponible');
+    }
+    return const BiometricAuthResult(
+      success: false,
+      error: 'No se pudo verificar la huella',
+    );
+  }
+
+  static Future<LockConfig?> resetCredentials({
+    List<int>? newPattern,
+    String? newPin,
+    bool resetConfigGuard = false,
+  }) async {
+    try {
+      final result = await channel.invokeMethod<Object?>('resetCredentials', {
+        'newPattern': ?newPattern,
+        'newPin': ?newPin,
+        'resetConfigGuard': resetConfigGuard,
+      });
+      if (result is Map<Object?, Object?>) {
+        return LockConfig.fromMap(result);
+      }
+    } on MissingPluginException {
+      // Ignored in headless tests
+    }
+    return null;
   }
 
   static Future<String?> pickWallpaperImage() async {
@@ -119,6 +250,22 @@ class PlatformBridge {
     }
   }
 
+  static Future<void> cancelAppLock() async {
+    try {
+      await channel.invokeMethod<void>('cancelAppLock');
+    } on MissingPluginException {
+      // Ignored in headless tests
+    }
+  }
+
+  static Future<void> openShieldedAlert(String packageName) async {
+    try {
+      await channel.invokeMethod<void>('openShieldedAlert', packageName);
+    } on MissingPluginException {
+      // Ignored in headless tests
+    }
+  }
+
   static Future<void> setVolumeRecording(bool active) async {
     try {
       await channel.invokeMethod<void>('setVolumeRecording', active);
@@ -145,9 +292,9 @@ class PlatformBridge {
     } on MissingPluginException {
       return const UpdateInfo(
         available: false,
-        currentVersion: '1.0.0',
-        currentCode: 1,
-        latestVersion: '1.0.0',
+        currentVersion: '1.2.0',
+        currentCode: 4,
+        latestVersion: '1.2.0',
         releaseNotes: '',
         downloadUrl: '',
         htmlUrl: '',
@@ -157,9 +304,9 @@ class PlatformBridge {
     }
     return const UpdateInfo(
       available: false,
-      currentVersion: '1.0.0',
-      currentCode: 1,
-      latestVersion: '1.0.0',
+      currentVersion: '1.2.0',
+      currentCode: 4,
+      latestVersion: '1.2.0',
       releaseNotes: '',
       downloadUrl: '',
       htmlUrl: '',

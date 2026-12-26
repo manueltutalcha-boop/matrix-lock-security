@@ -3,6 +3,8 @@ package com.example.matrix_lock
 import android.content.Context
 import android.content.SharedPreferences
 import org.json.JSONArray
+import org.json.JSONObject
+import java.security.MessageDigest
 
 data class LockConfig(
     val serviceEnabled: Boolean = true,
@@ -28,6 +30,14 @@ data class LockConfig(
     val configGuardType: String = GUARD_PIN,
     val configPin: String = "1234",
     val configPattern: List<Int> = DEFAULT_TOUCH_PATTERN,
+    val appLockEnabled: Boolean = false,
+    val lockedApps: List<String> = emptyList(),
+    val appUnlockMethod: String = APP_UNLOCK_PATTERN,
+    val hideNotificationsForLockedApps: Boolean = true,
+    val appColors: Map<String, Long> = emptyMap(),
+    val recoveryQuestion: String = "",
+    val hasRecoveryQuestion: Boolean = false,
+    val biometricRecoveryEnabled: Boolean = true,
     val autoUpdateCheckEnabled: Boolean = true,
     val githubOwner: String = DEFAULT_GITHUB_OWNER,
     val githubRepo: String = DEFAULT_GITHUB_REPO,
@@ -42,6 +52,9 @@ data class LockConfig(
         const val UNLOCK_PATTERN = "pattern"
         const val UNLOCK_LONG_PRESS = "long_press"
         const val UNLOCK_PIN = "pin"
+
+        const val APP_UNLOCK_PATTERN = "pattern"
+        const val APP_UNLOCK_PIN = "pin"
 
         const val SECTOR_TOP_RIGHT = "top_right"
         const val SECTOR_TOP_LEFT = "top_left"
@@ -83,6 +96,14 @@ data class LockConfig(
         "configGuardType" to configGuardType,
         "configPin" to configPin,
         "configPattern" to configPattern,
+        "appLockEnabled" to appLockEnabled,
+        "lockedApps" to lockedApps,
+        "appUnlockMethod" to appUnlockMethod,
+        "hideNotificationsForLockedApps" to hideNotificationsForLockedApps,
+        "appColors" to appColors,
+        "recoveryQuestion" to recoveryQuestion,
+        "hasRecoveryQuestion" to hasRecoveryQuestion,
+        "biometricRecoveryEnabled" to biometricRecoveryEnabled,
         "autoUpdateCheckEnabled" to autoUpdateCheckEnabled,
         "githubOwner" to githubOwner,
         "githubRepo" to githubRepo,
@@ -92,6 +113,7 @@ data class LockConfig(
 
 object LockConfigStore {
     private const val PREFS_NAME = "matrix_lock_config_prefs"
+    private const val RECOVERY_HASH_SALT = "MatrixLock::Recovery::v1::"
 
     private const val KEY_SERVICE_ENABLED = "service_enabled"
     private const val KEY_TRIGGER_SCREEN_ON = "trigger_screen_on"
@@ -116,6 +138,14 @@ object LockConfigStore {
     private const val KEY_CONFIG_GUARD_TYPE = "config_guard_type"
     private const val KEY_CONFIG_PIN = "config_pin"
     private const val KEY_CONFIG_PATTERN = "config_pattern"
+    private const val KEY_APP_LOCK_ENABLED = "app_lock_enabled"
+    private const val KEY_LOCKED_APPS = "locked_apps"
+    private const val KEY_APP_UNLOCK_METHOD = "app_unlock_method"
+    private const val KEY_HIDE_NOTIFS = "hide_notifs_for_locked_apps"
+    private const val KEY_APP_COLORS = "app_colors_map"
+    private const val KEY_RECOVERY_QUESTION = "recovery_question"
+    private const val KEY_RECOVERY_ANSWER_HASH = "recovery_answer_hash"
+    private const val KEY_BIOMETRIC_RECOVERY = "biometric_recovery_enabled"
     private const val KEY_AUTO_UPDATE_CHECK = "auto_update_check"
     private const val KEY_GITHUB_OWNER = "github_owner"
     private const val KEY_GITHUB_REPO = "github_repo"
@@ -127,6 +157,8 @@ object LockConfigStore {
 
     fun load(context: Context): LockConfig {
         val p = prefs(context)
+        val question = p.getString(KEY_RECOVERY_QUESTION, "") ?: ""
+        val answerHash = p.getString(KEY_RECOVERY_ANSWER_HASH, "") ?: ""
         return LockConfig(
             serviceEnabled = p.getBoolean(KEY_SERVICE_ENABLED, true),
             triggerOnScreenOn = p.getBoolean(KEY_TRIGGER_SCREEN_ON, true),
@@ -151,6 +183,15 @@ object LockConfigStore {
             configGuardType = p.getString(KEY_CONFIG_GUARD_TYPE, LockConfig.GUARD_PIN) ?: LockConfig.GUARD_PIN,
             configPin = p.getString(KEY_CONFIG_PIN, "1234") ?: "1234",
             configPattern = readIntList(p.getString(KEY_CONFIG_PATTERN, null), LockConfig.DEFAULT_TOUCH_PATTERN),
+            appLockEnabled = p.getBoolean(KEY_APP_LOCK_ENABLED, false),
+            lockedApps = readPackageList(p.getString(KEY_LOCKED_APPS, null)),
+            appUnlockMethod = p.getString(KEY_APP_UNLOCK_METHOD, LockConfig.APP_UNLOCK_PATTERN)
+                ?: LockConfig.APP_UNLOCK_PATTERN,
+            hideNotificationsForLockedApps = p.getBoolean(KEY_HIDE_NOTIFS, true),
+            appColors = readColorMap(p.getString(KEY_APP_COLORS, null)),
+            recoveryQuestion = question,
+            hasRecoveryQuestion = question.isNotBlank() && answerHash.isNotBlank(),
+            biometricRecoveryEnabled = p.getBoolean(KEY_BIOMETRIC_RECOVERY, true),
             autoUpdateCheckEnabled = p.getBoolean(KEY_AUTO_UPDATE_CHECK, true),
             githubOwner = p.getString(KEY_GITHUB_OWNER, LockConfig.DEFAULT_GITHUB_OWNER)
                 ?.takeIf { it.isNotBlank() } ?: LockConfig.DEFAULT_GITHUB_OWNER,
@@ -161,7 +202,6 @@ object LockConfigStore {
     }
 
     fun saveFromMap(context: Context, map: Map<*, *>): LockConfig {
-        val current = load(context)
         val editor = prefs(context).edit()
 
         (map["serviceEnabled"] as? Boolean)?.let { editor.putBoolean(KEY_SERVICE_ENABLED, it) }
@@ -210,14 +250,96 @@ object LockConfigStore {
                 editor.putString(KEY_CONFIG_PATTERN, JSONArray(list).toString())
             }
         }
+        (map["appLockEnabled"] as? Boolean)?.let { editor.putBoolean(KEY_APP_LOCK_ENABLED, it) }
+        (map["lockedApps"] as? List<*>)?.let { raw ->
+            val list = raw.mapNotNull { it as? String }
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && it != context.packageName }
+                .distinct()
+            editor.putString(KEY_LOCKED_APPS, JSONArray(list).toString())
+        }
+        (map["appUnlockMethod"] as? String)?.let { method ->
+            if (method == LockConfig.APP_UNLOCK_PATTERN || method == LockConfig.APP_UNLOCK_PIN) {
+                editor.putString(KEY_APP_UNLOCK_METHOD, method)
+            }
+        }
+        (map["hideNotificationsForLockedApps"] as? Boolean)?.let {
+            editor.putBoolean(KEY_HIDE_NOTIFS, it)
+        }
+        (map["appColors"] as? Map<*, *>)?.let { raw ->
+            val obj = JSONObject()
+            for ((k, v) in raw) {
+                val pkg = k as? String ?: continue
+                val color = (v as? Number)?.toLong() ?: continue
+                obj.put(pkg, color)
+            }
+            editor.putString(KEY_APP_COLORS, obj.toString())
+        }
+        (map["biometricRecoveryEnabled"] as? Boolean)?.let {
+            editor.putBoolean(KEY_BIOMETRIC_RECOVERY, it)
+        }
         (map["autoUpdateCheckEnabled"] as? Boolean)?.let { editor.putBoolean(KEY_AUTO_UPDATE_CHECK, it) }
         (map["githubOwner"] as? String)?.let { if (it.isNotBlank()) editor.putString(KEY_GITHUB_OWNER, it.trim()) }
         (map["githubRepo"] as? String)?.let { if (it.isNotBlank()) editor.putString(KEY_GITHUB_REPO, it.trim()) }
 
         editor.apply()
-        return load(context).also {
-            if (it == current) return it
+        return load(context)
+    }
+
+    fun setRecoveryQuestion(context: Context, question: String, rawAnswer: String): Boolean {
+        val cleanQuestion = question.trim()
+        val cleanAnswer = normalizeAnswer(rawAnswer)
+        if (cleanQuestion.isEmpty() || cleanAnswer.isEmpty()) return false
+        prefs(context).edit()
+            .putString(KEY_RECOVERY_QUESTION, cleanQuestion)
+            .putString(KEY_RECOVERY_ANSWER_HASH, hashAnswer(cleanAnswer))
+            .apply()
+        return true
+    }
+
+    fun clearRecoveryQuestion(context: Context) {
+        prefs(context).edit()
+            .remove(KEY_RECOVERY_QUESTION)
+            .remove(KEY_RECOVERY_ANSWER_HASH)
+            .apply()
+    }
+
+    fun verifyRecoveryAnswer(context: Context, rawAnswer: String): Boolean {
+        val storedHash = prefs(context).getString(KEY_RECOVERY_ANSWER_HASH, "") ?: ""
+        if (storedHash.isBlank()) return false
+        val normalized = normalizeAnswer(rawAnswer)
+        if (normalized.isEmpty()) return false
+        return MessageDigest.isEqual(
+            storedHash.toByteArray(Charsets.UTF_8),
+            hashAnswer(normalized).toByteArray(Charsets.UTF_8)
+        )
+    }
+
+    fun resetCredentials(
+        context: Context,
+        newPattern: List<Int>?,
+        newPin: String?,
+        resetConfigGuard: Boolean
+    ): LockConfig {
+        val editor = prefs(context).edit()
+        if (newPattern != null && newPattern.size >= 4) {
+            val valid = newPattern.filter { it in 0..8 }
+            if (valid.size >= 4) {
+                val json = JSONArray(valid).toString()
+                editor.putString(KEY_TOUCH_PATTERN, json)
+                if (resetConfigGuard) {
+                    editor.putString(KEY_CONFIG_PATTERN, json)
+                }
+            }
         }
+        if (newPin != null && newPin.length in 4..8 && newPin.all { it.isDigit() }) {
+            editor.putString(KEY_PIN_CODE, newPin)
+            if (resetConfigGuard) {
+                editor.putString(KEY_CONFIG_PIN, newPin)
+            }
+        }
+        editor.apply()
+        return load(context)
     }
 
     fun setWallpaperPath(context: Context, path: String) {
@@ -226,6 +348,16 @@ object LockConfigStore {
 
     fun setLastNotifiedVersionCode(context: Context, versionCode: Long) {
         prefs(context).edit().putLong(KEY_LAST_NOTIFIED_VERSION, versionCode).apply()
+    }
+
+    private fun normalizeAnswer(raw: String): String {
+        return raw.trim().lowercase().replace(Regex("\\s+"), " ")
+    }
+
+    private fun hashAnswer(normalized: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest((RECOVERY_HASH_SALT + normalized).toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
     }
 
     private fun readStringList(json: String?, fallback: List<String>): List<String> {
@@ -255,6 +387,37 @@ object LockConfigStore {
             if (result.size < 4) fallback else result
         } catch (_: Exception) {
             fallback
+        }
+    }
+
+    private fun readPackageList(json: String?): List<String> {
+        if (json.isNullOrBlank()) return emptyList()
+        return try {
+            val array = JSONArray(json)
+            val result = mutableListOf<String>()
+            for (i in 0 until array.length()) {
+                val item = array.optString(i).trim()
+                if (item.isNotEmpty()) result.add(item)
+            }
+            result.distinct()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun readColorMap(json: String?): Map<String, Long> {
+        if (json.isNullOrBlank()) return emptyMap()
+        return try {
+            val obj = JSONObject(json)
+            val result = mutableMapOf<String, Long>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                result[key] = obj.optLong(key)
+            }
+            result
+        } catch (_: Exception) {
+            emptyMap()
         }
     }
 }

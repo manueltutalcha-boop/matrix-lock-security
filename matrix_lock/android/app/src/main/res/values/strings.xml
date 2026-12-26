@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accessibility_service_description">Detecta cuando abres una aplicación protegida en Matrix Lock para mostrar tu patrón o PIN de seguridad antes de acceder (sin leer contenido ni gastar batería en reposo).</string>
+</resources>

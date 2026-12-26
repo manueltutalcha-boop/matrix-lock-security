@@ -19,11 +19,11 @@ import android.view.WindowManager
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
-class LockActivity : FlutterActivity() {
+class LockActivity : FlutterFragmentActivity() {
     companion object {
         private const val TAG = "LockActivity"
         private const val APP_CHANNEL = "com.manueltutalcha.matrixlock/app"
@@ -31,6 +31,14 @@ class LockActivity : FlutterActivity() {
         private const val BRING_TO_FRONT_DELAY_MS = 180L
         private const val BRING_TO_FRONT_MIN_INTERVAL_MS = 1_200L
         private const val MAX_BRING_TO_FRONT_ATTEMPTS = 4
+
+        const val EXTRA_LOCK_MODE = "extra_lock_mode"
+        const val EXTRA_TARGET_PACKAGE = "extra_target_package"
+        const val EXTRA_LAUNCH_ON_UNLOCK = "extra_launch_on_unlock"
+        const val EXTRA_SHIELD_NOTIF_ID = "extra_shield_notif_id"
+
+        const val MODE_SCREEN_LOCK = "screen_lock"
+        const val MODE_APP_LOCK = "app_lock"
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -39,10 +47,21 @@ class LockActivity : FlutterActivity() {
         dismissFullScreenNotification()
     }
     private val bringToFrontRunnable = Runnable { bringToFrontIfStillLocked() }
+    private val alertListener: () -> Unit = {
+        mainHandler.post {
+            appChannel?.invokeMethod("onShieldedAlertsUpdated", HiddenNotificationRegistry.getActiveAlerts())
+        }
+    }
 
     private var appChannel: MethodChannel? = null
     private var activeConfig: LockConfig = LockConfig()
+    private var lockMode: String = MODE_SCREEN_LOCK
+    private var targetPackage: String? = null
+    private var launchTargetOnUnlock: Boolean = false
+    private var shieldNotifId: Int = -1
+
     private var isSessionUnlocked = false
+    private var biometricPromptActive = false
     private var lastBringToFrontMs = 0L
     private var bringToFrontAttempts = 0
     private var touchGestureAllowed = false
@@ -52,42 +71,49 @@ class LockActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        isSessionUnlocked = false
-        bringToFrontAttempts = 0
-        volumeKeyHistory.clear()
-        activeConfig = LockConfigStore.load(this)
-        LockService.armSession()
-
-        val shouldTurnScreenOn = intent?.getBooleanExtra(LockService.EXTRA_TURN_SCREEN_ON, false) == true
-        applyLockScreenFlags(turnScreenOn = shouldTurnScreenOn)
-        applyImmersiveMode()
+        HiddenNotificationRegistry.addListener(alertListener)
+        applyIntentState(intent, fromOnCreate = true)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        applyIntentState(intent, fromOnCreate = false)
+        pushConfigToFlutter()
+    }
 
-        val fromLockService = intent.getBooleanExtra(LockService.EXTRA_FROM_LOCK_SERVICE, false)
-        if (fromLockService && (!LockService.isSessionArmed || LockService.isWithinUnlockCooldown())) {
+    private fun applyIntentState(intent: Intent?, fromOnCreate: Boolean) {
+        val fromLockService = intent?.getBooleanExtra(LockService.EXTRA_FROM_LOCK_SERVICE, false) == true
+        val incomingMode = intent?.getStringExtra(EXTRA_LOCK_MODE) ?: MODE_SCREEN_LOCK
+
+        if (!fromOnCreate &&
+            incomingMode == MODE_SCREEN_LOCK &&
+            fromLockService &&
+            (!LockService.isSessionArmed || LockService.isWithinUnlockCooldown())
+        ) {
             moveTaskToBack(true)
             return
         }
 
-        if (!fromLockService) {
+        lockMode = incomingMode
+        targetPackage = intent?.getStringExtra(EXTRA_TARGET_PACKAGE)?.takeIf { it.isNotBlank() }
+        launchTargetOnUnlock = intent?.getBooleanExtra(EXTRA_LAUNCH_ON_UNLOCK, false) == true
+        shieldNotifId = intent?.getIntExtra(EXTRA_SHIELD_NOTIF_ID, -1) ?: -1
+
+        activeConfig = LockConfigStore.load(this)
+        if (lockMode == MODE_SCREEN_LOCK && !fromLockService) {
             LockService.armSession()
         }
 
-        activeConfig = LockConfigStore.load(this)
-        if (isSessionUnlocked) {
+        if (fromOnCreate || isSessionUnlocked || lockMode == MODE_APP_LOCK) {
             isSessionUnlocked = false
             bringToFrontAttempts = 0
             volumeKeyHistory.clear()
         }
 
-        val shouldTurnScreenOn = intent.getBooleanExtra(LockService.EXTRA_TURN_SCREEN_ON, false)
+        val shouldTurnScreenOn = intent?.getBooleanExtra(LockService.EXTRA_TURN_SCREEN_ON, false) == true
         applyLockScreenFlags(turnScreenOn = shouldTurnScreenOn)
         applyImmersiveMode()
-        pushConfigToFlutter()
     }
 
     override fun onResume() {
@@ -112,19 +138,29 @@ class LockActivity : FlutterActivity() {
 
     override fun onStop() {
         super.onStop()
-        if (!isSessionUnlocked && !isFinishing && isScreenInteractive()) {
+        if (!isSessionUnlocked &&
+            !biometricPromptActive &&
+            !isFinishing &&
+            lockMode == MODE_SCREEN_LOCK &&
+            isScreenInteractive()
+        ) {
             scheduleBringToFront()
         }
     }
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (!isSessionUnlocked && isScreenInteractive()) {
+        if (!isSessionUnlocked &&
+            !biometricPromptActive &&
+            lockMode == MODE_SCREEN_LOCK &&
+            isScreenInteractive()
+        ) {
             scheduleBringToFront()
         }
     }
 
     override fun onDestroy() {
+        HiddenNotificationRegistry.removeListener(alertListener)
         mainHandler.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
@@ -138,7 +174,11 @@ class LockActivity : FlutterActivity() {
                 applyImmersiveMode()
                 updateGestureExclusionRects()
             }
-        } else if (!isSessionUnlocked && isScreenInteractive()) {
+        } else if (!isSessionUnlocked &&
+            !biometricPromptActive &&
+            lockMode == MODE_SCREEN_LOCK &&
+            isScreenInteractive()
+        ) {
             scheduleBringToFront()
         }
     }
@@ -148,17 +188,36 @@ class LockActivity : FlutterActivity() {
         if (isSessionUnlocked) {
             @Suppress("DEPRECATION")
             super.onBackPressed()
+            return
+        }
+        if (lockMode == MODE_APP_LOCK) {
+            // Safely exit to Home so the locked app beneath stays protected
+            navigateHomeFromAppLock()
+        }
+    }
+
+    private fun navigateHomeFromAppLock() {
+        isSessionUnlocked = true
+        val homeIntent = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_HOME)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            startActivity(homeIntent)
+        } catch (_: Exception) {
+            moveTaskToBack(true)
         }
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        if (isSessionUnlocked) {
+        if (isSessionUnlocked || lockMode == MODE_APP_LOCK) {
             return super.dispatchTouchEvent(ev)
         }
 
-        // Only block touches natively when volume-only mode is active;
-        // touch-based modes (pattern, pin, long_press) are handled in Flutter.
-        if (activeConfig.unlockMethod == LockConfig.UNLOCK_VOLUME) {
+        // Allow touch when active shielded alerts are visible on screen lock or touch unlock is configured
+        if (activeConfig.unlockMethod == LockConfig.UNLOCK_VOLUME &&
+            HiddenNotificationRegistry.getActiveAlerts().isEmpty()
+        ) {
             if (!activeConfig.allowEmergencyCornerBackup) {
                 return true
             }
@@ -180,7 +239,7 @@ class LockActivity : FlutterActivity() {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val keyCode = event.keyCode
         if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
-            if (isCallActive()) {
+            if (lockMode == MODE_APP_LOCK || isCallActive()) {
                 return super.dispatchKeyEvent(event)
             }
             if (activeConfig.unlockMethod == LockConfig.UNLOCK_VOLUME &&
@@ -198,7 +257,6 @@ class LockActivity : FlutterActivity() {
                     unlockSession()
                 }
             }
-            // Swallow hardware volume events while locked so pocket presses don't change volume.
             return true
         }
         return super.dispatchKeyEvent(event)
@@ -216,7 +274,8 @@ class LockActivity : FlutterActivity() {
     }
 
     private fun bringToFrontIfStillLocked() {
-        if (isSessionUnlocked || isFinishing || isDestroyed) return
+        if (isSessionUnlocked || biometricPromptActive || isFinishing || isDestroyed) return
+        if (lockMode != MODE_SCREEN_LOCK) return
         if (hasWindowFocus()) return
         if (!isScreenInteractive() || isCallActive()) return
         if (bringToFrontAttempts >= MAX_BRING_TO_FRONT_ATTEMPTS) return
@@ -235,6 +294,7 @@ class LockActivity : FlutterActivity() {
                     Intent.FLAG_ACTIVITY_SINGLE_TOP or
                     Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
             )
+            putExtra(EXTRA_LOCK_MODE, MODE_SCREEN_LOCK)
         }
         try {
             startActivity(relaunchIntent)
@@ -255,7 +315,6 @@ class LockActivity : FlutterActivity() {
         if (isSessionUnlocked) return
         isSessionUnlocked = true
         volumeKeyHistory.clear()
-        LockService.onSessionUnlocked()
         mainHandler.removeCallbacks(releaseWakeFlagsRunnable)
         mainHandler.removeCallbacks(bringToFrontRunnable)
         dismissFullScreenNotification()
@@ -268,6 +327,67 @@ class LockActivity : FlutterActivity() {
             }
         }
 
+        if (lockMode == MODE_APP_LOCK && !targetPackage.isNullOrBlank()) {
+            val pkg = targetPackage!!
+            AppLockSessionManager.markUnlocked(pkg)
+            NotificationShieldService.stopBlinking(pkg)
+            if (shieldNotifId >= 0) {
+                getSystemService(NotificationManager::class.java)?.cancel(shieldNotifId)
+            } else {
+                getSystemService(NotificationManager::class.java)
+                    ?.cancel(NotificationShieldService.notificationIdFor(pkg))
+            }
+
+            val pendingIntent = HiddenNotificationRegistry.consumePendingIntent(pkg)
+            if (launchTargetOnUnlock) {
+                var launched = false
+                if (pendingIntent != null) {
+                    try {
+                        pendingIntent.send()
+                        launched = true
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Stored notification PendingIntent expired: ${e.message}")
+                    }
+                }
+                if (!launched) {
+                    val launchIntent = packageManager.getLaunchIntentForPackage(pkg)
+                    if (launchIntent != null) {
+                        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        try {
+                            startActivity(launchIntent)
+                        } catch (e: Exception) {
+                            Log.e(TAG, "Could not launch $pkg", e)
+                        }
+                    }
+                }
+            }
+
+            clearShowWhenLockedFlags()
+            val keyguardManager = getSystemService(KeyguardManager::class.java)
+            if (launchTargetOnUnlock &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                keyguardManager?.isKeyguardLocked == true
+            ) {
+                keyguardManager.requestDismissKeyguard(this, null)
+            }
+            moveTaskToBack(true)
+            return
+        }
+
+        LockService.onSessionUnlocked()
+        clearShowWhenLockedFlags()
+
+        val keyguardManager = getSystemService(KeyguardManager::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            keyguardManager?.isKeyguardLocked == true
+        ) {
+            keyguardManager.requestDismissKeyguard(this, null)
+        }
+
+        moveTaskToBack(true)
+    }
+
+    private fun clearShowWhenLockedFlags() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(false)
             setTurnScreenOn(false)
@@ -279,15 +399,6 @@ class LockActivity : FlutterActivity() {
             )
         }
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-
-        val keyguardManager = getSystemService(KeyguardManager::class.java)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-            keyguardManager?.isKeyguardLocked == true
-        ) {
-            keyguardManager.requestDismissKeyguard(this, null)
-        }
-
-        moveTaskToBack(true)
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -300,25 +411,85 @@ class LockActivity : FlutterActivity() {
                         unlockSession()
                         result.success(true)
                     }
+                    "cancelAppLock" -> {
+                        navigateHomeFromAppLock()
+                        result.success(true)
+                    }
+                    "openShieldedAlert" -> {
+                        val pkg = call.arguments as? String
+                        if (!pkg.isNullOrBlank()) {
+                            lockMode = MODE_APP_LOCK
+                            targetPackage = pkg
+                            launchTargetOnUnlock = true
+                            shieldNotifId = NotificationShieldService.notificationIdFor(pkg)
+                            pushConfigToFlutter()
+                        }
+                        result.success(true)
+                    }
+                    "verifyRecoveryAnswer" -> {
+                        val answer = call.arguments as? String ?: ""
+                        result.success(LockConfigStore.verifyRecoveryAnswer(this@LockActivity, answer))
+                    }
+                    "canUseBiometric" -> {
+                        result.success(BiometricHelper.canAuthenticate(this@LockActivity))
+                    }
+                    "authenticateBiometric" -> {
+                        biometricPromptActive = true
+                        BiometricHelper.authenticate(
+                            activity = this@LockActivity,
+                            title = "Recuperar acceso",
+                            subtitle = "Usa tu huella dactilar para desbloquear y restablecer tu clave"
+                        ) { success, error ->
+                            biometricPromptActive = false
+                            result.success(mapOf("success" to success, "error" to error))
+                        }
+                    }
+                    "resetCredentials" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val newPattern = (args?.get("newPattern") as? List<*>)
+                            ?.mapNotNull { (it as? Number)?.toInt() }
+                        val newPin = args?.get("newPin") as? String
+                        val resetConfig = args?.get("resetConfigGuard") as? Boolean ?: false
+                        activeConfig = LockConfigStore.resetCredentials(
+                            this@LockActivity,
+                            newPattern = newPattern,
+                            newPin = newPin,
+                            resetConfigGuard = resetConfig
+                        )
+                        result.success(buildConfigPayload())
+                    }
                     else -> result.notImplemented()
                 }
             }
         }
     }
 
-    private fun buildConfigPayload(): Map<String, Any> {
-        return activeConfig.toMap().toMutableMap().apply {
+    private fun buildConfigPayload(): Map<String, Any?> {
+        val pkg = targetPackage
+        val resolvedAppColor = if (!pkg.isNullOrBlank()) {
+            AppColorRegistry.resolveColor(pkg, activeConfig.appColors)
+        } else {
+            activeConfig.matrixColor
+        }
+        val appName = if (!pkg.isNullOrBlank()) {
+            InstalledAppsHelper.getAppLabel(this, pkg)
+        } else {
+            ""
+        }
+
+        return activeConfig.toMap().toMutableMap<String, Any?>().apply {
             put("serviceRunning", LockService.isRunning)
+            put("lockMode", lockMode)
+            put("targetPackage", pkg ?: "")
+            put("targetAppName", appName)
+            put("targetAppColor", resolvedAppColor)
+            put("shieldedAlerts", HiddenNotificationRegistry.getActiveAlerts())
+            put("biometricAvailable", BiometricHelper.canAuthenticate(this@LockActivity))
         }
     }
 
     private fun pushConfigToFlutter() {
         appChannel?.invokeMethod("onConfigUpdated", buildConfigPayload())
-    }
-
-    override fun popSystemNavigator(): Boolean {
-        unlockSession()
-        return true
     }
 
     private fun applyImmersiveMode() {
@@ -348,11 +519,13 @@ class LockActivity : FlutterActivity() {
 
     private fun applyLockScreenFlags(turnScreenOn: Boolean) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-            setShowWhenLocked(true)
+            setShowWhenLocked(lockMode == MODE_SCREEN_LOCK)
             setTurnScreenOn(turnScreenOn)
         } else {
-            @Suppress("DEPRECATION")
-            window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED)
+            if (lockMode == MODE_SCREEN_LOCK) {
+                @Suppress("DEPRECATION")
+                window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED)
+            }
             if (turnScreenOn) {
                 @Suppress("DEPRECATION")
                 window.addFlags(WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
@@ -364,15 +537,21 @@ class LockActivity : FlutterActivity() {
 
     private fun applyDisplayOptimization() {
         window.attributes = window.attributes.apply {
-            val b = activeConfig.lockBrightness.toFloat()
-            screenBrightness = if (b < 0f) {
-                WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            if (lockMode == MODE_APP_LOCK) {
+                screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
             } else {
-                b.coerceIn(0.02f, 1.0f)
+                val b = activeConfig.lockBrightness.toFloat()
+                screenBrightness = if (b < 0f) {
+                    WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                } else {
+                    b.coerceIn(0.02f, 1.0f)
+                }
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                preferredRefreshRate = when (activeConfig.backgroundMode) {
-                    LockConfig.MODE_MATRIX -> activeConfig.targetFps.toFloat().coerceIn(15f, 60f)
+                preferredRefreshRate = when {
+                    lockMode == MODE_APP_LOCK -> 0f
+                    activeConfig.backgroundMode == LockConfig.MODE_MATRIX ->
+                        activeConfig.targetFps.toFloat().coerceIn(15f, 60f)
                     else -> 24f
                 }
             }

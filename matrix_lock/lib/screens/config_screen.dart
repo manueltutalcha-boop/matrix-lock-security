@@ -8,6 +8,8 @@ import '../models/lock_config.dart';
 import '../services/platform_bridge.dart';
 import '../widgets/pattern_lock_grid.dart';
 import '../widgets/pin_pad_overlay.dart';
+import '../widgets/recovery_dialog.dart';
+import 'app_lock_picker_screen.dart';
 
 class ConfigScreen extends StatefulWidget {
   const ConfigScreen({
@@ -30,6 +32,13 @@ class _ConfigScreenState extends State<ConfigScreen> {
     0xFF00E5FF, // Cyber Cyan
     0xFFFFB300, // Amber Terminal
     0xFFFF3D3D, // Red Alert
+  ];
+
+  static const List<String> _suggestedQuestions = [
+    '¿Cuál fue el nombre de tu primera mascota?',
+    '¿En qué ciudad naciste?',
+    '¿Cuál es tu comida favorita?',
+    '¿Cuál es el segundo nombre de tu mamá?',
   ];
 
   final ScrollController _scrollController = ScrollController();
@@ -141,6 +150,166 @@ class _ConfigScreenState extends State<ConfigScreen> {
     if (!mounted) return;
     setState(() => _config = saved);
     await _refreshPermissions();
+  }
+
+  Future<void> _openAppPicker() async {
+    final updated = await Navigator.of(context).push<LockConfig>(
+      MaterialPageRoute<LockConfig>(
+        builder: (_) => AppLockPickerScreen(initialConfig: _config),
+      ),
+    );
+    if (updated != null && mounted) {
+      setState(() => _config = updated);
+    }
+  }
+
+  Future<void> _openRecoveryQuestionSetup() async {
+    final questionController = TextEditingController(
+      text: _config.recoveryQuestion,
+    );
+    final answerController = TextEditingController();
+    String? error;
+
+    final saved = await showDialog<LockConfig>(
+      context: context,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (context, setModalState) {
+            return AlertDialog(
+              backgroundColor: const Color(0xFF101410),
+              title: const Text('Pregunta secreta de recuperación'),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Elige una pregunta sugerida o escribe la tuya. La respuesta se guarda cifrada con SHA-256.',
+                      style: TextStyle(color: Colors.white70, fontSize: 12.5),
+                    ),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: _suggestedQuestions
+                          .map(
+                            (q) => ActionChip(
+                              label: Text(
+                                q,
+                                style: const TextStyle(fontSize: 11.5),
+                              ),
+                              onPressed: () {
+                                questionController.text = q;
+                              },
+                            ),
+                          )
+                          .toList(),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: questionController,
+                      decoration: const InputDecoration(
+                        labelText: 'Tu pregunta secreta',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: answerController,
+                      decoration: InputDecoration(
+                        labelText: 'Tu respuesta secreta',
+                        border: const OutlineInputBorder(),
+                        errorText: error,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                if (_config.hasRecoveryQuestion)
+                  TextButton(
+                    onPressed: () async {
+                      final res = await PlatformBridge.clearRecoveryQuestion();
+                      if (ctx.mounted) Navigator.of(ctx).pop(res);
+                    },
+                    child: const Text(
+                      'Eliminar',
+                      style: TextStyle(color: Colors.redAccent),
+                    ),
+                  ),
+                TextButton(
+                  onPressed: () => Navigator.of(ctx).pop(),
+                  child: const Text('Cancelar'),
+                ),
+                FilledButton(
+                  onPressed: () async {
+                    final q = questionController.text.trim();
+                    final a = answerController.text.trim();
+                    if (q.length < 4) {
+                      setModalState(
+                        () => error = 'Escribe una pregunta válida.',
+                      );
+                      return;
+                    }
+                    if (a.length < 2) {
+                      setModalState(
+                        () => error = 'Escribe una respuesta (mín. 2 caracteres).',
+                      );
+                      return;
+                    }
+                    final res = await PlatformBridge.setRecoveryQuestion(
+                      question: q,
+                      answer: a,
+                    );
+                    if (ctx.mounted) {
+                      Navigator.of(ctx).pop(
+                        res ??
+                            _config.copyWith(
+                              recoveryQuestion: q,
+                              hasRecoveryQuestion: true,
+                            ),
+                      );
+                    }
+                  },
+                  child: const Text('Guardar'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+
+    questionController.dispose();
+    answerController.dispose();
+
+    if (saved != null && mounted) {
+      setState(() => _config = saved);
+      _showSnack(
+        saved.hasRecoveryQuestion
+            ? 'Pregunta secreta guardada correctamente'
+            : 'Pregunta secreta eliminada',
+      );
+    }
+  }
+
+  Future<void> _openGuardRecovery() async {
+    final recovered = await showRecoveryDialog(
+      context,
+      config: _config,
+      resetConfigGuard: true,
+      accentColor: Color(_config.matrixColorValue),
+      preferPatternReset: _config.configGuardType == 'pattern',
+    );
+    if (recovered && mounted) {
+      final refreshed = await PlatformBridge.getConfig();
+      if (!mounted) return;
+      setState(() {
+        _config = refreshed;
+        _configUnlocked = true;
+        _guardError = false;
+      });
+    }
   }
 
   Future<void> _checkForUpdates({
@@ -423,12 +592,7 @@ class _ConfigScreenState extends State<ConfigScreen> {
         );
         _showSnack('Protección por patrón activada para Configuración');
       } else {
-        await _updateConfig(
-          _config.copyWith(
-            unlockMethod: UnlockMethod.pattern,
-            touchPattern: result,
-          ),
-        );
+        await _updateConfig(_config.copyWith(touchPattern: result));
         _showSnack('Patrón 3x3 guardado (${result.length} puntos)');
       }
     }
@@ -521,12 +685,7 @@ class _ConfigScreenState extends State<ConfigScreen> {
         );
         _showSnack('Protección por PIN activada para Configuración');
       } else {
-        await _updateConfig(
-          _config.copyWith(
-            unlockMethod: UnlockMethod.pin,
-            pinCode: pin,
-          ),
-        );
+        await _updateConfig(_config.copyWith(pinCode: pin));
         _showSnack('PIN de desbloqueo guardado (${pin.length} dígitos)');
       }
     }
@@ -636,6 +795,14 @@ class _ConfigScreenState extends State<ConfigScreen> {
                       }
                     },
                   ),
+                const SizedBox(height: 16),
+                TextButton(
+                  onPressed: _openGuardRecovery,
+                  child: Text(
+                    '¿Olvidaste tu clave?',
+                    style: TextStyle(color: accent, fontSize: 13.5),
+                  ),
+                ),
               ],
             ),
           ),
@@ -686,11 +853,23 @@ class _ConfigScreenState extends State<ConfigScreen> {
             _buildUpdateBanner(accent),
           _buildHeroStatusCard(accent),
           const SizedBox(height: 16),
+          _buildSectionHeader(
+            'Bloqueo de apps y notificaciones privadas',
+            Icons.apps_outlined,
+          ),
+          _buildAppLockAndNotificationsCard(accent),
+          const SizedBox(height: 16),
           _buildSectionHeader('Fondo y ahorro de batería', Icons.battery_saver),
           _buildBackgroundCard(accent),
           const SizedBox(height: 16),
-          _buildSectionHeader('Cómo desbloquear', Icons.lock_open),
+          _buildSectionHeader('Cómo desbloquear la pantalla', Icons.lock_open),
           _buildUnlockMethodCard(accent),
+          const SizedBox(height: 16),
+          _buildSectionHeader(
+            'Recuperación si olvidas tu clave',
+            Icons.key_outlined,
+          ),
+          _buildRecoveryCard(accent),
           const SizedBox(height: 16),
           _buildSectionHeader('Activación y seguridad', Icons.security),
           _buildTriggersAndSecurityCard(accent),
@@ -717,15 +896,178 @@ class _ConfigScreenState extends State<ConfigScreen> {
         children: [
           Icon(icon, size: 18, color: Color(_config.matrixColorValue)),
           const SizedBox(width: 8),
-          Text(
-            title,
-            style: const TextStyle(
-              fontSize: 15,
-              fontWeight: FontWeight.w600,
-              letterSpacing: 0.3,
+          Expanded(
+            child: Text(
+              title,
+              style: const TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w600,
+                letterSpacing: 0.3,
+              ),
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildAppLockAndNotificationsCard(Color accent) {
+    return Card(
+      color: const Color(0xFF111611),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text(
+                'Bloquear apps protegidas',
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
+              subtitle: const Text(
+                'Se vuelve a bloquear automáticamente cada vez que sales de la app (0% gasto en reposo).',
+                style: TextStyle(color: Colors.white60, fontSize: 12),
+              ),
+              value: _config.appLockEnabled,
+              activeThumbColor: accent,
+              onChanged: (v) =>
+                  _updateConfig(_config.copyWith(appLockEnabled: v)),
+            ),
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: _openAppPicker,
+                icon: Icon(Icons.checklist_rounded, color: accent),
+                label: Text(
+                  'Elegir apps y colores (${_config.lockedApps.length} bloqueadas)',
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            const Text(
+              'Clave al abrir una app bloqueada:',
+              style: TextStyle(color: Colors.white70, fontSize: 13),
+            ),
+            const SizedBox(height: 8),
+            SegmentedButton<AppUnlockMethod>(
+              segments: const [
+                ButtonSegment(
+                  value: AppUnlockMethod.pattern,
+                  label: Text('Patrón 3x3'),
+                  icon: Icon(Icons.pattern),
+                ),
+                ButtonSegment(
+                  value: AppUnlockMethod.pin,
+                  label: Text('PIN'),
+                  icon: Icon(Icons.pin),
+                ),
+              ],
+              selected: {_config.appUnlockMethod},
+              onSelectionChanged: (sel) => _updateConfig(
+                _config.copyWith(appUnlockMethod: sel.first),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                TextButton.icon(
+                  onPressed: () =>
+                      _openPatternSetupDialog(forConfigGuard: false),
+                  icon: const Icon(Icons.edit, size: 16),
+                  label: const Text('Editar patrón'),
+                ),
+                TextButton.icon(
+                  onPressed: () => _openPinSetupDialog(forConfigGuard: false),
+                  icon: const Icon(Icons.password, size: 16),
+                  label: const Text('Editar PIN'),
+                ),
+              ],
+            ),
+            const Divider(height: 20, color: Colors.white12),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text(
+                'Ocultar notificaciones y llamadas',
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
+              subtitle: const Text(
+                'Oculta nombre y texto: solo muestra "Notificación" con el color de cada app (punto fijo en mensajes, parpadeante en llamadas). Al tocar pide tu patrón primero.',
+                style: TextStyle(color: Colors.white60, fontSize: 12),
+              ),
+              value: _config.hideNotificationsForLockedApps,
+              activeThumbColor: accent,
+              onChanged: (v) => _updateConfig(
+                _config.copyWith(hideNotificationsForLockedApps: v),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 10,
+              runSpacing: 6,
+              children: const [
+                _ColorLegendDot(color: Color(0xFF25D366), label: 'WhatsApp'),
+                _ColorLegendDot(color: Color(0xFFE1306C), label: 'Instagram'),
+                _ColorLegendDot(color: Color(0xFF1877F2), label: 'Facebook'),
+                _ColorLegendDot(color: Color(0xFF26A5E4), label: 'Telegram'),
+                _ColorLegendDot(color: Color(0xFFEA4335), label: 'Gmail'),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildRecoveryCard(Color accent) {
+    return Card(
+      color: const Color(0xFF111611),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(
+                _config.hasRecoveryQuestion
+                    ? Icons.check_circle
+                    : Icons.help_outline,
+                color: _config.hasRecoveryQuestion ? accent : Colors.white54,
+              ),
+              title: const Text('Paso 1: Pregunta secreta'),
+              subtitle: Text(
+                _config.hasRecoveryQuestion
+                    ? _config.recoveryQuestion
+                    : 'Configura una pregunta y respuesta secreta por si olvidas tu patrón o PIN.',
+                style: const TextStyle(color: Colors.white60, fontSize: 12.5),
+              ),
+              trailing: TextButton(
+                onPressed: _openRecoveryQuestionSetup,
+                child: Text(_config.hasRecoveryQuestion ? 'Cambiar' : 'Crear'),
+              ),
+            ),
+            const Divider(height: 16, color: Colors.white12),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Paso 2: Respaldo con huella dactilar'),
+              subtitle: Text(
+                _permissions.biometricAvailable || _config.biometricAvailable
+                    ? 'Si olvidas patrón y pregunta secreta, podrás recuperar acceso solo con tu huella.'
+                    : 'No se detectó huella dactilar registrada en este teléfono.',
+                style: const TextStyle(color: Colors.white60, fontSize: 12),
+              ),
+              value: _config.biometricRecoveryEnabled,
+              activeThumbColor: accent,
+              onChanged: (v) => _updateConfig(
+                _config.copyWith(biometricRecoveryEnabled: v),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -982,7 +1324,10 @@ class _ConfigScreenState extends State<ConfigScreen> {
                     IconButton(
                       tooltip: 'Quitar imagen',
                       onPressed: _clearWallpaper,
-                      icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
+                      icon: const Icon(
+                        Icons.delete_outline,
+                        color: Colors.redAccent,
+                      ),
                     ),
                   ],
                 ],
@@ -1096,7 +1441,10 @@ class _ConfigScreenState extends State<ConfigScreen> {
               const SizedBox(height: 10),
               OutlinedButton.icon(
                 onPressed: _openVolumeRecorderDialog,
-                icon: const Icon(Icons.fiber_manual_record, color: Colors.redAccent),
+                icon: const Icon(
+                  Icons.fiber_manual_record,
+                  color: Colors.redAccent,
+                ),
                 label: const Text('Grabar nueva secuencia de volumen'),
               ),
               SwitchListTile(
@@ -1272,15 +1620,29 @@ class _ConfigScreenState extends State<ConfigScreen> {
       child: Column(
         children: [
           _permissionTile(
+            title: 'Servicio de Accesibilidad (Bloqueo de apps)',
+            subtitle: 'Detecta al instante cuando abres o sales de una app bloqueada',
+            granted: _permissions.accessibility,
+            onTap: PlatformBridge.requestAccessibilityPermission,
+          ),
+          const Divider(height: 1, color: Colors.white12),
+          _permissionTile(
+            title: 'Acceso a notificaciones (Modo privado)',
+            subtitle: 'Oculta mensajes y llamadas para mostrar solo "Notificación" + color',
+            granted: _permissions.notificationListener,
+            onTap: PlatformBridge.requestNotificationListenerPermission,
+          ),
+          const Divider(height: 1, color: Colors.white12),
+          _permissionTile(
             title: 'Mostrar sobre otras apps',
-            subtitle: 'Necesario para abrir el bloqueo al instante',
+            subtitle: 'Necesario para mostrar el bloqueo al instante',
             granted: _permissions.overlay,
             onTap: PlatformBridge.requestOverlayPermission,
           ),
           const Divider(height: 1, color: Colors.white12),
           _permissionTile(
             title: 'Notificaciones',
-            subtitle: 'Para mantener el servicio y avisar nuevas versiones',
+            subtitle: 'Para las notificaciones privadas, servicio y avisos de actualización',
             granted: _permissions.notifications,
             onTap: () async {
               await PlatformBridge.requestNotificationPermission();
@@ -1301,6 +1663,25 @@ class _ConfigScreenState extends State<ConfigScreen> {
             granted: _permissions.batteryIgnored,
             onTap: PlatformBridge.requestBatteryOptimizationExemption,
           ),
+          if (!_permissions.accessibility || !_permissions.notificationListener) ...[
+            const Divider(height: 1, color: Colors.white12),
+            ListTile(
+              dense: true,
+              leading: const Icon(Icons.info_outline, size: 18, color: Colors.amber),
+              title: const Text(
+                '¿Android muestra "Configuración restringida"?',
+                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+              ),
+              subtitle: const Text(
+                'Abre Info de la app → toca los 3 puntos (⋮) arriba → "Permitir configuración restringida".',
+                style: TextStyle(color: Colors.white60, fontSize: 11.5),
+              ),
+              trailing: TextButton(
+                onPressed: PlatformBridge.openAppDetailsSettings,
+                child: const Text('Abrir info'),
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -1412,6 +1793,32 @@ class _ConfigScreenState extends State<ConfigScreen> {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _ColorLegendDot extends StatelessWidget {
+  const _ColorLegendDot({required this.color, required this.label});
+
+  final Color color;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 10,
+          height: 10,
+          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+        ),
+        const SizedBox(width: 5),
+        Text(
+          label,
+          style: const TextStyle(color: Colors.white70, fontSize: 11.5),
+        ),
+      ],
     );
   }
 }
