@@ -198,6 +198,7 @@ class LockActivity : FlutterFragmentActivity() {
 
     private fun navigateHomeFromAppLock() {
         isSessionUnlocked = true
+        AppLockSessionManager.clearAll()
         val homeIntent = Intent(Intent.ACTION_MAIN).apply {
             addCategory(Intent.CATEGORY_HOME)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -329,7 +330,7 @@ class LockActivity : FlutterFragmentActivity() {
 
         if (lockMode == MODE_APP_LOCK && !targetPackage.isNullOrBlank()) {
             val pkg = targetPackage!!
-            AppLockSessionManager.markUnlocked(pkg)
+            AppLockSessionManager.markUnlocked(pkg, launchedFromExternal = launchTargetOnUnlock)
             NotificationShieldService.stopBlinking(pkg)
             if (shieldNotifId >= 0) {
                 getSystemService(NotificationManager::class.java)?.cancel(shieldNotifId)

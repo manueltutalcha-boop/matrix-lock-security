@@ -11,6 +11,7 @@ import 'package:matrix_lock/services/platform_bridge.dart';
 import 'package:matrix_lock/widgets/matrix_atlas_effect.dart';
 import 'package:matrix_lock/widgets/pattern_lock_grid.dart';
 import 'package:matrix_lock/widgets/pin_pad_overlay.dart';
+import 'package:matrix_lock/widgets/update_popup_dialog.dart';
 
 void main() {
   testWidgets('Config route shows App Lock, OLED modes, Recovery, and Updates', (
@@ -394,5 +395,73 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Instagram'), findsOneWidget);
     expect(find.text('WhatsApp'), findsNothing);
+  });
+
+  testWidgets('ConfigScreen shows developer footer at bottom', (
+    WidgetTester tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(home: ConfigScreen(initialConfig: LockConfig())),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.scrollUntilVisible(
+      find.text('Desarrollado por Manuel Tutalcha'),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('Desarrollado por Manuel Tutalcha'), findsOneWidget);
+    expect(find.text('Matrix Lock Security'), findsOneWidget);
+  });
+
+  testWidgets('Update popup offers Actualizar / Más tarde and auto-closes after 5s', (
+    WidgetTester tester,
+  ) async {
+    bool? dialogResult;
+    const info = UpdateInfo(
+      available: true,
+      currentVersion: '1.2.0',
+      currentCode: 4,
+      latestVersion: '1.2.1',
+      releaseNotes: 'Mejoras de bloqueo y notificaciones.',
+      downloadUrl: 'https://example.com/app.apk',
+      htmlUrl: 'https://example.com/release',
+      assetName: 'app.apk',
+      assetSize: 1000,
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () async {
+                dialogResult = await showUpdatePopupDialog(
+                  context,
+                  info: info,
+                  accentColor: const Color(0xFF00FF41),
+                  autoCloseSeconds: 5,
+                );
+              },
+              child: const Text('Abrir'),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Abrir'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Actualización disponible'), findsOneWidget);
+    expect(find.text('Actualizar'), findsOneWidget);
+    expect(find.text('Más tarde'), findsOneWidget);
+
+    // Advance 5.2 seconds so the countdown auto-closes
+    await tester.pump(const Duration(milliseconds: 5200));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Actualización disponible'), findsNothing);
+    expect(dialogResult, isFalse);
   });
 }

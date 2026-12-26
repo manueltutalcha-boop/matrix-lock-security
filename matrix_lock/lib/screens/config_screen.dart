@@ -9,6 +9,7 @@ import '../services/platform_bridge.dart';
 import '../widgets/pattern_lock_grid.dart';
 import '../widgets/pin_pad_overlay.dart';
 import '../widgets/recovery_dialog.dart';
+import '../widgets/update_popup_dialog.dart';
 import 'app_lock_picker_screen.dart';
 
 class ConfigScreen extends StatefulWidget {
@@ -54,6 +55,7 @@ class _ConfigScreenState extends State<ConfigScreen> {
   bool _checkingUpdates = false;
   bool _downloadingUpdate = false;
   int _downloadProgress = 0;
+  bool _updatePopupShown = false;
 
   final ValueNotifier<List<String>> _recordingPattern =
       ValueNotifier<List<String>>([]);
@@ -335,11 +337,22 @@ class _ConfigScreenState extends State<ConfigScreen> {
       );
     }
 
+    if (info.available && (!_updatePopupShown || !silentIfUpToDate)) {
+      _updatePopupShown = true;
+      final shouldInstall = await showUpdatePopupDialog(
+        context,
+        info: info,
+        accentColor: Color(_config.matrixColorValue),
+      );
+      if (shouldInstall && mounted) {
+        await _downloadAndInstall();
+      }
+      return;
+    }
+
     if (!silentIfUpToDate) {
       final message = info.error != null
           ? info.error!
-          : info.available
-          ? 'Nueva versión disponible: v${info.latestVersion}'
           : 'Ya tienes la última versión (v${info.currentVersion})';
       _showSnack(message);
     }
@@ -883,6 +896,8 @@ class _ConfigScreenState extends State<ConfigScreen> {
             key: _updatesSectionKey,
           ),
           _buildUpdatesCard(accent),
+          const SizedBox(height: 20),
+          _buildDeveloperFooter(accent),
         ],
       ),
     );
@@ -1792,6 +1807,42 @@ class _ConfigScreenState extends State<ConfigScreen> {
               ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildDeveloperFooter(Color accent) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 18),
+      decoration: BoxDecoration(
+        color: const Color(0xFF0A0E0A),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: accent.withValues(alpha: 0.22)),
+      ),
+      child: Column(
+        children: [
+          Icon(Icons.shield_outlined, color: accent, size: 24),
+          const SizedBox(height: 6),
+          const Text(
+            'Matrix Lock Security',
+            style: TextStyle(
+              fontWeight: FontWeight.bold,
+              fontSize: 14,
+              letterSpacing: 0.4,
+            ),
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            'Desarrollado por Manuel Tutalcha',
+            style: TextStyle(color: Colors.white70, fontSize: 12.5),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            'v${_config.appVersionName} • Colombia • @manueltutalcha-boop',
+            style: const TextStyle(color: Colors.white38, fontSize: 11.5),
+            textAlign: TextAlign.center,
+          ),
+        ],
       ),
     );
   }

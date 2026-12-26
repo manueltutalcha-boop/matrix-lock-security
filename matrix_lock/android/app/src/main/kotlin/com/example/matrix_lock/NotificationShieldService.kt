@@ -14,6 +14,7 @@ import android.graphics.Paint
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
@@ -28,6 +29,7 @@ class NotificationShieldService : NotificationListenerService() {
         private const val SHIELD_ID_BASE = 20_000
         private const val CALL_BLINK_INTERVAL_MS = 850L
         private const val CALL_BLINK_MAX_TICKS = 40 // ~34 seconds max
+        private const val SUMMARY_DEDUP_WINDOW_MS = 1_800L
 
         @Volatile
         var isConnected: Boolean = false
@@ -35,6 +37,7 @@ class NotificationShieldService : NotificationListenerService() {
 
         private val mainHandler = Handler(Looper.getMainLooper())
         private val activeBlinkers = ConcurrentHashMap<String, Runnable>()
+        private val lastShieldPostMs = ConcurrentHashMap<String, Long>()
 
         fun isPermissionGranted(context: Context): Boolean {
             if (isConnected) return true
@@ -71,6 +74,7 @@ class NotificationShieldService : NotificationListenerService() {
         super.onListenerConnected()
         isConnected = true
         LockService.ensureNotificationChannels(this)
+        sweepExistingLockedAppNotifications()
     }
 
     override fun onListenerDisconnected() {
@@ -97,21 +101,37 @@ class NotificationShieldService : NotificationListenerService() {
         }
 
         val notification = sbn.notification ?: return
-        // Skip group summaries so we don't duplicate alerts
-        if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) {
+        val isGroupSummary = (notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0
+        val isCall = isCallNotification(sbn)
+
+        // Ignore only non-call ongoing background statuses (e.g. "WhatsApp Web active" or "Backing up")
+        if (sbn.isOngoing && !isCall && !isGroupSummary) {
             return
         }
 
-        val isCall = isCallNotification(sbn)
-        // Skip silent ongoing background statuses (e.g. "WhatsApp Web active" or "Backing up")
-        if (sbn.isOngoing && !isCall) {
+        // ALWAYS cancel the incoming notification AND sweep all active notifications
+        // (including WhatsApp/Instagram FLAG_GROUP_SUMMARY bundles) so the original never stays visible.
+        cancelAllOriginalForPackage(pkg, primaryKey = sbn.key, allowSnoozeCalls = false)
+        mainHandler.postDelayed(
+            { cancelAllOriginalForPackage(pkg, primaryKey = sbn.key, allowSnoozeCalls = true) },
+            150L
+        )
+        mainHandler.postDelayed(
+            { cancelAllOriginalForPackage(pkg, primaryKey = null, allowSnoozeCalls = true) },
+            450L
+        )
+
+        val now = SystemClock.elapsedRealtime()
+        val lastPosted = lastShieldPostMs[pkg] ?: 0L
+        if (isGroupSummary && !isCall && (now - lastPosted) < SUMMARY_DEDUP_WINDOW_MS) {
+            // We already cancelled the WhatsApp group summary above; avoid duplicating our own alert.
             return
         }
+        lastShieldPostMs[pkg] = now
 
         val appColor = AppColorRegistry.resolveColor(pkg, config.appColors)
         val notifId = notificationIdFor(pkg)
 
-        // Store original PendingIntent and cancel the sensitive notification immediately
         HiddenNotificationRegistry.recordAlert(
             packageName = pkg,
             color = appColor,
@@ -119,12 +139,6 @@ class NotificationShieldService : NotificationListenerService() {
             shieldNotificationId = notifId,
             originalContentIntent = notification.contentIntent
         )
-
-        try {
-            cancelNotification(sbn.key)
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to cancel original notification for $pkg: ${e.message}")
-        }
 
         postDisguisedNotification(
             packageName = pkg,
@@ -142,13 +156,98 @@ class NotificationShieldService : NotificationListenerService() {
         }
     }
 
+    private fun sweepExistingLockedAppNotifications() {
+        val config = LockConfigStore.load(this)
+        if (!config.hideNotificationsForLockedApps || config.lockedApps.isEmpty()) return
+        val active = try {
+            activeNotifications
+        } catch (_: Exception) {
+            return
+        } ?: return
+
+        val handledPackages = HashSet<String>()
+        for (sbn in active) {
+            val pkg = sbn.packageName ?: continue
+            if (pkg == packageName || pkg !in config.lockedApps) continue
+            val isCall = isCallNotification(sbn)
+            val isGroupSummary = ((sbn.notification?.flags ?: 0) and Notification.FLAG_GROUP_SUMMARY) != 0
+            if (sbn.isOngoing && !isCall && !isGroupSummary) continue
+
+            try {
+                cancelNotification(sbn.key)
+            } catch (_: Exception) {
+            }
+
+            if (handledPackages.add(pkg)) {
+                val appColor = AppColorRegistry.resolveColor(pkg, config.appColors)
+                val notifId = notificationIdFor(pkg)
+                HiddenNotificationRegistry.recordAlert(
+                    packageName = pkg,
+                    color = appColor,
+                    isCall = isCall,
+                    shieldNotificationId = notifId,
+                    originalContentIntent = sbn.notification?.contentIntent
+                )
+                postDisguisedNotification(
+                    packageName = pkg,
+                    color = appColor.toInt(),
+                    notifId = notifId,
+                    isCall = isCall,
+                    dotBright = true,
+                    silentUpdate = true
+                )
+            }
+        }
+    }
+
+    private fun cancelAllOriginalForPackage(
+        pkg: String,
+        primaryKey: String?,
+        allowSnoozeCalls: Boolean
+    ) {
+        if (!primaryKey.isNullOrBlank()) {
+            try {
+                cancelNotification(primaryKey)
+            } catch (e: Exception) {
+                Log.w(TAG, "cancelNotification($primaryKey) failed: ${e.message}")
+            }
+        }
+
+        val activeList = try {
+            activeNotifications
+        } catch (_: Exception) {
+            null
+        } ?: return
+
+        for (active in activeList) {
+            if (active.packageName != pkg) continue
+            val flags = active.notification?.flags ?: 0
+            val isGroupSummary = (flags and Notification.FLAG_GROUP_SUMMARY) != 0
+            val isCall = isCallNotification(active)
+            if (active.isOngoing && !isCall && !isGroupSummary) continue
+
+            try {
+                cancelNotification(active.key)
+            } catch (e: Exception) {
+                Log.w(TAG, "Sweep cancelNotification(${active.key}) failed: ${e.message}")
+            }
+
+            // Fallback on OEMs where ongoing call notifications resist cancelNotification
+            if (allowSnoozeCalls && isCall && active.isOngoing && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                try {
+                    snoozeNotification(active.key, 30_000L)
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
     override fun onNotificationRemoved(
         sbn: StatusBarNotification?,
         rankingMap: RankingMap?,
         reason: Int
     ) {
         if (sbn == null) return
-        // If user dismissed our own disguised notification, stop blinking and clean up
         if (sbn.packageName == packageName && sbn.id >= SHIELD_ID_BASE) {
             val targetPkg = sbn.notification?.extras?.getString("matrix_shield_pkg")
             if (!targetPkg.isNullOrBlank()) {
@@ -230,12 +329,11 @@ class NotificationShieldService : NotificationListenerService() {
 
         LockService.ensureNotificationChannels(this)
 
-        // Tap always opens LockActivity (Pattern/PIN first), then launches the app
         val lockIntent = Intent(this, LockActivity::class.java).apply {
             addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
                     Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                    Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
             )
             putExtra(LockActivity.EXTRA_LOCK_MODE, LockActivity.MODE_APP_LOCK)
             putExtra(LockActivity.EXTRA_TARGET_PACKAGE, packageName)
@@ -297,7 +395,6 @@ class NotificationShieldService : NotificationListenerService() {
         val cx = size / 2f
         val cy = size / 2f
 
-        // Dark OLED circular badge background
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             this.color = Color.parseColor("#0D0D0D")
             style = Paint.Style.FILL
@@ -305,7 +402,6 @@ class NotificationShieldService : NotificationListenerService() {
         canvas.drawCircle(cx, cy, size * 0.46f, bgPaint)
 
         if (isCall && !bright) {
-            // Blink "off" phase: crisp colored ring so user sees rhythmic pulsing
             val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 this.color = color
                 alpha = 115
@@ -314,7 +410,6 @@ class NotificationShieldService : NotificationListenerService() {
             }
             canvas.drawCircle(cx, cy, size * 0.30f, ringPaint)
         } else {
-            // Soft outer glow + vibrant solid colored dot
             val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 this.color = color
                 alpha = if (isCall) 110 else 80

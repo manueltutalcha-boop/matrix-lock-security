@@ -6,6 +6,7 @@ import android.content.Intent
 import android.provider.Settings
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityWindowInfo
 import android.view.inputmethod.InputMethodManager
 
 class AppLockAccessibilityService : AccessibilityService() {
@@ -21,7 +22,6 @@ class AppLockAccessibilityService : AccessibilityService() {
             "android",
             "com.android.permissioncontroller",
             "com.google.android.permissioncontroller",
-            "com.miui.securitycenter",
             "com.lbe.security.miui",
             "com.android.packageinstaller",
             "com.google.android.packageinstaller"
@@ -67,10 +67,71 @@ class AppLockAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event == null || event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            return
+        if (event == null) return
+
+        when (event.eventType) {
+            AccessibilityEvent.TYPE_WINDOWS_CHANGED -> handleWindowsChanged()
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> handleWindowStateChanged(event)
+        }
+    }
+
+    private fun handleWindowsChanged() {
+        val currentWindows = try {
+            windows
+        } catch (_: Exception) {
+            null
+        } ?: return
+
+        var ownAppVisible = false
+        var topAppPackage: String? = null
+        var topAppLayer = Int.MIN_VALUE
+        val visibleAppPackages = LinkedHashSet<String>()
+
+        for (window in currentWindows) {
+            if (window.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+            val root = try {
+                window.root
+            } catch (_: Exception) {
+                null
+            }
+            val pkg = root?.packageName?.toString()?.takeIf { it.isNotBlank() }
+            try {
+                @Suppress("DEPRECATION")
+                root?.recycle()
+            } catch (_: Exception) {
+            }
+
+            if (pkg == null) continue
+            if (pkg == packageName) {
+                ownAppVisible = true
+                continue
+            }
+            if (pkg in IGNORED_SYSTEM_PACKAGES || isInputMethodPackage(pkg)) {
+                continue
+            }
+
+            visibleAppPackages.add(pkg)
+            if (window.isFocused || window.isActive || window.layer > topAppLayer) {
+                if (window.isFocused || window.isActive || topAppPackage == null || window.layer > topAppLayer) {
+                    topAppPackage = pkg
+                    topAppLayer = window.layer
+                }
+            }
         }
 
+        AppLockSessionManager.onVisibleApplicationWindowsChanged(
+            topAppPackage = topAppPackage,
+            visibleAppPackages = visibleAppPackages,
+            ownAppVisible = ownAppVisible
+        )
+
+        // If user switched directly to another locked app via Recents/gesture and our lock isn't up yet
+        if (!ownAppVisible && topAppPackage != null) {
+            maybeLockPackage(topAppPackage)
+        }
+    }
+
+    private fun handleWindowStateChanged(event: AccessibilityEvent) {
         val pkg = event.packageName?.toString()?.takeIf { it.isNotBlank() } ?: return
 
         // Ignore our own app, SystemUI overlays, permission dialogs, and active keyboards (IMEs)
@@ -80,13 +141,17 @@ class AppLockAccessibilityService : AccessibilityService() {
 
         // Immediately revoke any previously unlocked app when leaving it for Home or another app
         AppLockSessionManager.onForegroundAppChanged(pkg)
+        maybeLockPackage(pkg)
+    }
 
+    private fun maybeLockPackage(pkg: String) {
         val config = LockConfigStore.load(this)
         if (!config.appLockEnabled || pkg !in config.lockedApps) {
             return
         }
 
         if (AppLockSessionManager.isTemporarilyUnlocked(pkg)) {
+            AppLockSessionManager.markEnteredIfMatches(pkg)
             return
         }
 
@@ -98,7 +163,7 @@ class AppLockAccessibilityService : AccessibilityService() {
             addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
                     Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
                     Intent.FLAG_ACTIVITY_NO_ANIMATION
             )
             putExtra(LockActivity.EXTRA_LOCK_MODE, LockActivity.MODE_APP_LOCK)
