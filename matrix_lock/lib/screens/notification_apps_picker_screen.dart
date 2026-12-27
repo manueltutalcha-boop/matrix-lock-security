@@ -3,8 +3,8 @@ import 'package:flutter/material.dart';
 import '../models/lock_config.dart';
 import '../services/platform_bridge.dart';
 
-class AppLockPickerScreen extends StatefulWidget {
-  const AppLockPickerScreen({
+class NotificationAppsPickerScreen extends StatefulWidget {
+  const NotificationAppsPickerScreen({
     super.key,
     required this.initialConfig,
     this.initialApps,
@@ -14,14 +14,16 @@ class AppLockPickerScreen extends StatefulWidget {
   final List<InstalledAppInfo>? initialApps;
 
   @override
-  State<AppLockPickerScreen> createState() => _AppLockPickerScreenState();
+  State<NotificationAppsPickerScreen> createState() =>
+      _NotificationAppsPickerScreenState();
 }
 
-class _AppLockPickerScreenState extends State<AppLockPickerScreen> {
+class _NotificationAppsPickerScreenState
+    extends State<NotificationAppsPickerScreen> {
   static const List<int> _colorChoices = [
     0xFF25D366, // WhatsApp Verde
     0xFFE1306C, // Instagram Rosado
-    0xFF1877F2, // Facebook Azul
+    0xFF1877F2, // Azul
     0xFF26A5E4, // Telegram Celeste
     0xFF00F2EA, // TikTok Cian
     0xFFEA4335, // Gmail Rojo
@@ -65,20 +67,23 @@ class _AppLockPickerScreenState extends State<AppLockPickerScreen> {
     });
   }
 
-  Future<void> _toggleAppLock(InstalledAppInfo app, bool locked) async {
+  Future<void> _toggleAppShield(InstalledAppInfo app, bool enabled) async {
     final updatedApps = _apps
         .map(
-          (a) => a.packageName == app.packageName ? a.copyWith(locked: locked) : a,
+          (a) =>
+              a.packageName == app.packageName ? a.copyWith(locked: enabled) : a,
         )
         .toList();
-    final lockedPkgs = updatedApps
+    final shieldedPkgs = updatedApps
         .where((a) => a.locked)
         .map((a) => a.packageName)
         .toList();
 
     final nextConfig = _config.copyWith(
-      lockedApps: lockedPkgs,
-      appLockEnabled: lockedPkgs.isNotEmpty ? true : _config.appLockEnabled,
+      lockedApps: shieldedPkgs,
+      hideNotificationsForLockedApps: shieldedPkgs.isNotEmpty
+          ? true
+          : _config.hideNotificationsForLockedApps,
     );
 
     setState(() {
@@ -200,7 +205,7 @@ class _AppLockPickerScreenState extends State<AppLockPickerScreen> {
             icon: const Icon(Icons.arrow_back),
             onPressed: () => Navigator.of(context).pop(_config),
           ),
-          title: Text('Apps bloqueadas (${_config.lockedApps.length})'),
+          title: Text('Notificaciones privadas (${_config.lockedApps.length})'),
         ),
         body: Column(
           children: [
@@ -233,7 +238,7 @@ class _AppLockPickerScreenState extends State<AppLockPickerScreen> {
             const Padding(
               padding: EdgeInsets.symmetric(horizontal: 18, vertical: 4),
               child: Text(
-                'Toca el círculo de color para cambiar el color del punto de notificación de cada app.',
+                'Elige de qué apps ocultar mensajes y llamadas. Toca el círculo de color para personalizar el punto.',
                 style: TextStyle(color: Colors.white54, fontSize: 12),
               ),
             ),
@@ -279,7 +284,7 @@ class _AppLockPickerScreenState extends State<AppLockPickerScreen> {
                           ),
                           subtitle: Text(
                             app.locked
-                                ? 'Bloqueada al salir • Notificación oculta'
+                                ? 'Notificaciones y llamadas ocultas'
                                 : app.packageName,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
@@ -315,11 +320,11 @@ class _AppLockPickerScreenState extends State<AppLockPickerScreen> {
                               Switch(
                                 value: app.locked,
                                 activeThumbColor: accent,
-                                onChanged: (val) => _toggleAppLock(app, val),
+                                onChanged: (val) => _toggleAppShield(app, val),
                               ),
                             ],
                           ),
-                          onTap: () => _toggleAppLock(app, !app.locked),
+                          onTap: () => _toggleAppShield(app, !app.locked),
                         );
                       },
                     ),

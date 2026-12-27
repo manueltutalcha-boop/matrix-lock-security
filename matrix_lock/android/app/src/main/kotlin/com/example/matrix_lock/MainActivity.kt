@@ -28,7 +28,6 @@ class MainActivity : FlutterFragmentActivity() {
         private const val REQUEST_NOTIFICATION_PERMISSION = 1001
         private const val REQUEST_PICK_IMAGE = 1002
         const val EXTRA_OPEN_UPDATES = "extra_open_updates"
-        const val EXTRA_OPEN_APP_LOCK = "extra_open_app_lock"
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -39,7 +38,6 @@ class MainActivity : FlutterFragmentActivity() {
     private var pendingPermissionResult: MethodChannel.Result? = null
     private var isRecordingVolumePattern = false
     private var launchToUpdates = false
-    private var launchToAppLock = false
     private var pendingInstallFile: File? = null
 
     override fun getInitialRoute(): String {
@@ -53,17 +51,15 @@ class MainActivity : FlutterFragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         launchToUpdates = intent?.getBooleanExtra(EXTRA_OPEN_UPDATES, false) == true
-        launchToAppLock = intent?.getBooleanExtra(EXTRA_OPEN_APP_LOCK, false) == true
         LockService.ensureNotificationChannels(this)
         val config = LockConfigStore.load(this)
-        LockService.syncServiceState(this, config.serviceEnabled)
+        LockService.syncServiceState(this, config)
         UpdateScheduler.syncSchedule(this, config.autoUpdateCheckEnabled)
         NotificationShieldService.requestRebindIfPermitted(this)
     }
 
     override fun onResume() {
         super.onResume()
-        AppLockSessionManager.clearAll()
         NotificationShieldService.requestRebindIfPermitted(this)
         val fileToInstall = pendingInstallFile
         if (fileToInstall != null &&
@@ -82,10 +78,6 @@ class MainActivity : FlutterFragmentActivity() {
         if (intent.getBooleanExtra(EXTRA_OPEN_UPDATES, false)) {
             launchToUpdates = true
             appChannel?.invokeMethod("onOpenUpdatesRequested", null)
-        }
-        if (intent.getBooleanExtra(EXTRA_OPEN_APP_LOCK, false)) {
-            launchToAppLock = true
-            appChannel?.invokeMethod("onOpenAppLockRequested", null)
         }
     }
 
@@ -122,8 +114,12 @@ class MainActivity : FlutterFragmentActivity() {
                             return@setMethodCallHandler
                         }
                         val updated = LockConfigStore.saveFromMap(this@MainActivity, map)
-                        LockService.syncServiceState(this@MainActivity, updated.serviceEnabled)
+                        LockService.syncServiceState(this@MainActivity, updated)
                         UpdateScheduler.syncSchedule(this@MainActivity, updated.autoUpdateCheckEnabled)
+                        if (updated.hideNotificationsForLockedApps) {
+                            NotificationShieldService.requestRebindIfPermitted(this@MainActivity)
+                            NotificationShieldService.sweepActiveNow()
+                        }
                         result.success(buildConfigPayload(updated))
                     }
                     "getPermissionStatus" -> result.success(buildPermissionStatus())
@@ -171,13 +167,24 @@ class MainActivity : FlutterFragmentActivity() {
                         }
                         result.success(true)
                     }
-                    "requestAccessibilityPermission" -> {
-                        safeStartActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                        result.success(true)
-                    }
                     "requestNotificationListenerPermission" -> {
                         safeStartActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                         result.success(true)
+                    }
+                    "reconnectNotificationShield" -> {
+                        val started = NotificationShieldService.forceReconnect(this@MainActivity)
+                        if (started) {
+                            mainHandler.postDelayed(
+                                { result.success(buildPermissionStatus()) },
+                                600L
+                            )
+                        } else {
+                            result.success(buildPermissionStatus())
+                        }
+                    }
+                    "testPrivateNotification" -> {
+                        val isCall = (call.arguments as? Boolean) == true
+                        result.success(NotificationShieldService.postTestNotification(this@MainActivity, isCall))
                     }
                     "openAppDetailsSettings" -> {
                         safeStartActivity(
@@ -273,27 +280,14 @@ class MainActivity : FlutterFragmentActivity() {
                         launchToUpdates = false
                         result.success(value)
                     }
-                    "consumeLaunchAppLockFlag" -> {
-                        val value = launchToAppLock
-                        launchToAppLock = false
-                        result.success(value)
-                    }
                     "getShortcutStatus" -> result.success(buildShortcutStatus())
                     "setDeviceLockShortcut" -> {
                         val enabled = (call.arguments as? Boolean) == true
                         ShortcutHelper.setDeviceLockShortcutEnabled(this@MainActivity, enabled)
                         result.success(buildShortcutStatus())
                     }
-                    "setAppLockShortcut" -> {
-                        val enabled = (call.arguments as? Boolean) == true
-                        ShortcutHelper.setAppLockShortcutEnabled(this@MainActivity, enabled)
-                        result.success(buildShortcutStatus())
-                    }
                     "pinDeviceLockShortcut" -> {
                         result.success(ShortcutHelper.pinDeviceLockShortcut(this@MainActivity))
-                    }
-                    "pinAppLockShortcut" -> {
-                        result.success(ShortcutHelper.pinAppLockShortcut(this@MainActivity))
                     }
                     "openExternalUrl" -> {
                         val url = call.arguments as? String
@@ -354,8 +348,7 @@ class MainActivity : FlutterFragmentActivity() {
 
     private fun buildShortcutStatus(): Map<String, Boolean> {
         return mapOf(
-            "deviceLock" to ShortcutHelper.isDeviceLockShortcutEnabled(this),
-            "appLock" to ShortcutHelper.isAppLockShortcutEnabled(this)
+            "deviceLock" to ShortcutHelper.isDeviceLockShortcutEnabled(this)
         )
     }
 
@@ -385,8 +378,8 @@ class MainActivity : FlutterFragmentActivity() {
         val powerManager = getSystemService(PowerManager::class.java)
         val batteryIgnored = Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
             powerManager?.isIgnoringBatteryOptimizations(packageName) == true
-        val accessibility = AppLockAccessibilityService.isServiceEnabled(this)
         val notificationListener = NotificationShieldService.isPermissionGranted(this)
+        val notificationListenerConnected = NotificationShieldService.isConnected
         val biometricAvailable = BiometricHelper.canAuthenticate(this)
 
         return mapOf(
@@ -394,8 +387,8 @@ class MainActivity : FlutterFragmentActivity() {
             "notifications" to notifications,
             "installPackages" to installPackages,
             "batteryIgnored" to batteryIgnored,
-            "accessibility" to accessibility,
             "notificationListener" to notificationListener,
+            "notificationListenerConnected" to notificationListenerConnected,
             "biometricAvailable" to biometricAvailable,
             "serviceRunning" to LockService.isRunning
         )
@@ -481,8 +474,8 @@ class MainActivity : FlutterFragmentActivity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQUEST_NOTIFICATION_PERMISSION) {
             val granted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
-            if (granted && LockConfigStore.load(this).serviceEnabled) {
-                LockService.syncServiceState(this, true)
+            if (granted) {
+                LockService.syncServiceState(this, LockConfigStore.load(this))
             }
             pendingPermissionResult?.success(granted)
             pendingPermissionResult = null

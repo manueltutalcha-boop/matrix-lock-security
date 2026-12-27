@@ -16,12 +16,18 @@ class BootReceiver : BroadcastReceiver() {
                 Log.w("BootReceiver", "UpdateScheduler sync skipped on $action: ${e.message}")
             }
 
-            if (config.serviceEnabled) {
+            if (LockService.shouldRun(config)) {
                 try {
-                    LockService.syncServiceState(context, true)
+                    LockService.syncServiceState(context, config)
                 } catch (e: Exception) {
                     Log.w("BootReceiver", "Service start on $action deferred: ${e.message}")
                 }
+            }
+
+            try {
+                NotificationShieldService.requestRebindIfPermitted(context)
+            } catch (e: Exception) {
+                Log.w("BootReceiver", "NotificationShield rebind skipped on $action: ${e.message}")
             }
         }
     }

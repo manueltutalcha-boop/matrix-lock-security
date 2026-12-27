@@ -30,10 +30,10 @@ data class LockConfig(
     val configGuardType: String = GUARD_PIN,
     val configPin: String = "1234",
     val configPattern: List<Int> = DEFAULT_TOUCH_PATTERN,
-    val appLockEnabled: Boolean = false,
     val lockedApps: List<String> = emptyList(),
-    val appUnlockMethod: String = APP_UNLOCK_PATTERN,
     val hideNotificationsForLockedApps: Boolean = true,
+    val shieldAllApps: Boolean = false,
+    val requireUnlockOnNotificationTap: Boolean = false,
     val appColors: Map<String, Long> = emptyMap(),
     val recoveryQuestion: String = "",
     val hasRecoveryQuestion: Boolean = false,
@@ -52,9 +52,6 @@ data class LockConfig(
         const val UNLOCK_PATTERN = "pattern"
         const val UNLOCK_LONG_PRESS = "long_press"
         const val UNLOCK_PIN = "pin"
-
-        const val APP_UNLOCK_PATTERN = "pattern"
-        const val APP_UNLOCK_PIN = "pin"
 
         const val SECTOR_TOP_RIGHT = "top_right"
         const val SECTOR_TOP_LEFT = "top_left"
@@ -96,10 +93,10 @@ data class LockConfig(
         "configGuardType" to configGuardType,
         "configPin" to configPin,
         "configPattern" to configPattern,
-        "appLockEnabled" to appLockEnabled,
         "lockedApps" to lockedApps,
-        "appUnlockMethod" to appUnlockMethod,
         "hideNotificationsForLockedApps" to hideNotificationsForLockedApps,
+        "shieldAllApps" to shieldAllApps,
+        "requireUnlockOnNotificationTap" to requireUnlockOnNotificationTap,
         "appColors" to appColors,
         "recoveryQuestion" to recoveryQuestion,
         "hasRecoveryQuestion" to hasRecoveryQuestion,
@@ -138,10 +135,10 @@ object LockConfigStore {
     private const val KEY_CONFIG_GUARD_TYPE = "config_guard_type"
     private const val KEY_CONFIG_PIN = "config_pin"
     private const val KEY_CONFIG_PATTERN = "config_pattern"
-    private const val KEY_APP_LOCK_ENABLED = "app_lock_enabled"
     private const val KEY_LOCKED_APPS = "locked_apps"
-    private const val KEY_APP_UNLOCK_METHOD = "app_unlock_method"
     private const val KEY_HIDE_NOTIFS = "hide_notifs_for_locked_apps"
+    private const val KEY_SHIELD_ALL_APPS = "shield_all_apps"
+    private const val KEY_REQUIRE_UNLOCK_ON_NOTIF_TAP = "require_unlock_on_notif_tap"
     private const val KEY_APP_COLORS = "app_colors_map"
     private const val KEY_RECOVERY_QUESTION = "recovery_question"
     private const val KEY_RECOVERY_ANSWER_HASH = "recovery_answer_hash"
@@ -191,11 +188,10 @@ object LockConfigStore {
             configGuardType = p.getString(KEY_CONFIG_GUARD_TYPE, LockConfig.GUARD_PIN) ?: LockConfig.GUARD_PIN,
             configPin = p.getString(KEY_CONFIG_PIN, "1234") ?: "1234",
             configPattern = readIntList(p.getString(KEY_CONFIG_PATTERN, null), LockConfig.DEFAULT_TOUCH_PATTERN),
-            appLockEnabled = p.getBoolean(KEY_APP_LOCK_ENABLED, false),
             lockedApps = readPackageList(p.getString(KEY_LOCKED_APPS, null)),
-            appUnlockMethod = p.getString(KEY_APP_UNLOCK_METHOD, LockConfig.APP_UNLOCK_PATTERN)
-                ?: LockConfig.APP_UNLOCK_PATTERN,
             hideNotificationsForLockedApps = p.getBoolean(KEY_HIDE_NOTIFS, true),
+            shieldAllApps = p.getBoolean(KEY_SHIELD_ALL_APPS, false),
+            requireUnlockOnNotificationTap = p.getBoolean(KEY_REQUIRE_UNLOCK_ON_NOTIF_TAP, false),
             appColors = readColorMap(p.getString(KEY_APP_COLORS, null)),
             recoveryQuestion = question,
             hasRecoveryQuestion = question.isNotBlank() && answerHash.isNotBlank(),
@@ -260,7 +256,6 @@ object LockConfigStore {
                 editor.putString(KEY_CONFIG_PATTERN, JSONArray(list).toString())
             }
         }
-        (map["appLockEnabled"] as? Boolean)?.let { editor.putBoolean(KEY_APP_LOCK_ENABLED, it) }
         (map["lockedApps"] as? List<*>)?.let { raw ->
             val list = raw.mapNotNull { it as? String }
                 .map { it.trim() }
@@ -268,13 +263,14 @@ object LockConfigStore {
                 .distinct()
             editor.putString(KEY_LOCKED_APPS, JSONArray(list).toString())
         }
-        (map["appUnlockMethod"] as? String)?.let { method ->
-            if (method == LockConfig.APP_UNLOCK_PATTERN || method == LockConfig.APP_UNLOCK_PIN) {
-                editor.putString(KEY_APP_UNLOCK_METHOD, method)
-            }
-        }
         (map["hideNotificationsForLockedApps"] as? Boolean)?.let {
             editor.putBoolean(KEY_HIDE_NOTIFS, it)
+        }
+        (map["shieldAllApps"] as? Boolean)?.let {
+            editor.putBoolean(KEY_SHIELD_ALL_APPS, it)
+        }
+        (map["requireUnlockOnNotificationTap"] as? Boolean)?.let {
+            editor.putBoolean(KEY_REQUIRE_UNLOCK_ON_NOTIF_TAP, it)
         }
         (map["appColors"] as? Map<*, *>)?.let { raw ->
             val obj = JSONObject()

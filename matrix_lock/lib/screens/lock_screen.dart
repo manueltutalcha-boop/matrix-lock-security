@@ -29,7 +29,6 @@ class _MatrixLockScreenState extends State<MatrixLockScreen>
   List<ShieldedAlert> _alerts = const [];
   bool _pinPromptVisible = false;
   bool _unlockError = false;
-  bool _recoveryDialogOpen = false;
   int _failedAttempts = 0;
   Timer? _errorResetTimer;
 
@@ -40,26 +39,12 @@ class _MatrixLockScreenState extends State<MatrixLockScreen>
     if (widget.initialConfig != null) {
       _config = widget.initialConfig!;
       _alerts = _config.shieldedAlerts;
-      _maybeTriggerRecovery(_config);
     } else {
       _loadConfig();
     }
 
     PlatformBridge.channel.setMethodCallHandler(_onNativeCall);
     _focusNode.requestFocus();
-  }
-
-  void _maybeTriggerRecovery(LockConfig config) {
-    if (!config.startRecovery || _recoveryDialogOpen) return;
-    _recoveryDialogOpen = true;
-    PlatformBridge.consumeStartRecovery();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
-        _openRecovery(alreadyMarkedOpen: true);
-      } else {
-        _recoveryDialogOpen = false;
-      }
-    });
   }
 
   Future<dynamic> _onNativeCall(MethodCall call) async {
@@ -76,7 +61,6 @@ class _MatrixLockScreenState extends State<MatrixLockScreen>
           _failedAttempts = 0;
           _volumeHistory.clear();
         });
-        _maybeTriggerRecovery(updated);
       }
     } else if (call.method == 'onShieldedAlertsUpdated' &&
         call.arguments is List) {
@@ -98,7 +82,6 @@ class _MatrixLockScreenState extends State<MatrixLockScreen>
       _config = loaded;
       _alerts = loaded.shieldedAlerts;
     });
-    _maybeTriggerRecovery(loaded);
   }
 
   @override
@@ -122,7 +105,8 @@ class _MatrixLockScreenState extends State<MatrixLockScreen>
   }
 
   KeyEventResult _onKeyEvent(FocusNode node, KeyEvent event) {
-    if (_config.isAppLockMode || _config.unlockMethod != UnlockMethod.volume) {
+    if (_config.isNotificationUnlockMode ||
+        _config.unlockMethod != UnlockMethod.volume) {
       return KeyEventResult.ignored;
     }
 
@@ -201,31 +185,23 @@ class _MatrixLockScreenState extends State<MatrixLockScreen>
     }
   }
 
-  Future<void> _openRecovery({bool alreadyMarkedOpen = false}) async {
-    if (!alreadyMarkedOpen && _recoveryDialogOpen) return;
-    _recoveryDialogOpen = true;
-    try {
-      final accent = Color(
-        _config.isAppLockMode
-            ? _config.targetAppColorValue
-            : _config.matrixColorValue,
-      );
-      final preferPattern = _config.isAppLockMode
-          ? _config.appUnlockMethod == AppUnlockMethod.pattern
-          : _config.unlockMethod == UnlockMethod.pattern;
+  Future<void> _openRecovery() async {
+    final accent = Color(
+      _config.isNotificationUnlockMode
+          ? _config.targetAppColorValue
+          : _config.matrixColorValue,
+    );
+    final preferPattern = _config.unlockMethod != UnlockMethod.pin;
 
-      final recovered = await showRecoveryDialog(
-        context,
-        config: _config,
-        resetConfigGuard: false,
-        accentColor: accent,
-        preferPatternReset: preferPattern,
-      );
-      if (recovered && mounted) {
-        _dismissScreensaver();
-      }
-    } finally {
-      _recoveryDialogOpen = false;
+    final recovered = await showRecoveryDialog(
+      context,
+      config: _config,
+      resetConfigGuard: false,
+      accentColor: accent,
+      preferPatternReset: preferPattern,
+    );
+    if (recovered && mounted) {
+      _dismissScreensaver();
     }
   }
 
@@ -260,9 +236,9 @@ class _MatrixLockScreenState extends State<MatrixLockScreen>
     }
   }
 
-  Widget _buildAppLockBody() {
+  Widget _buildNotificationUnlockBody() {
     final accent = Color(_config.targetAppColorValue);
-    final usePattern = _config.appUnlockMethod == AppUnlockMethod.pattern;
+    final usePin = _config.unlockMethod == UnlockMethod.pin;
 
     return ColoredBox(
       color: Colors.black,
@@ -270,7 +246,6 @@ class _MatrixLockScreenState extends State<MatrixLockScreen>
         child: Column(
           children: [
             const SizedBox(height: 28),
-            // Discreet colored indicator dot representing the protected app
             Container(
               width: 18,
               height: 18,
@@ -288,7 +263,7 @@ class _MatrixLockScreenState extends State<MatrixLockScreen>
             ),
             const SizedBox(height: 12),
             Text(
-              _unlockError ? 'Clave incorrecta' : 'Acceso protegido',
+              _unlockError ? 'Clave incorrecta' : 'Notificación privada',
               style: TextStyle(
                 color: _unlockError ? Colors.redAccent : Colors.white70,
                 fontSize: 16,
@@ -297,21 +272,21 @@ class _MatrixLockScreenState extends State<MatrixLockScreen>
               ),
             ),
             const Spacer(),
-            if (usePattern)
-              PatternLockGrid(
-                hiddenMode: _config.patternHidden,
-                accentColor: accent,
-                isError: _unlockError,
-                dimension: _config.patternHidden ? 320 : 280,
-                onPatternComplete: _onPatternAttempt,
-              )
-            else
+            if (usePin)
               PinPadOverlay(
                 expectedLength: _config.pinCode.length,
                 accentColor: accent,
                 hasError: _unlockError,
                 title: 'Ingresa tu PIN',
                 onPinSubmitted: _onPinAttempt,
+              )
+            else
+              PatternLockGrid(
+                hiddenMode: _config.patternHidden,
+                accentColor: accent,
+                isError: _unlockError,
+                dimension: _config.patternHidden ? 320 : 280,
+                onPatternComplete: _onPatternAttempt,
               ),
             const Spacer(),
             Padding(
@@ -320,9 +295,9 @@ class _MatrixLockScreenState extends State<MatrixLockScreen>
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   TextButton.icon(
-                    onPressed: PlatformBridge.cancelAppLock,
+                    onPressed: PlatformBridge.cancelNotificationUnlock,
                     icon: const Icon(
-                      Icons.home_outlined,
+                      Icons.close,
                       size: 18,
                       color: Colors.white54,
                     ),
@@ -459,8 +434,8 @@ class _MatrixLockScreenState extends State<MatrixLockScreen>
       canPop: false,
       child: Scaffold(
         backgroundColor: Colors.black,
-        body: _config.isAppLockMode
-            ? _buildAppLockBody()
+        body: _config.isNotificationUnlockMode
+            ? _buildNotificationUnlockBody()
             : Focus(
                 focusNode: _focusNode,
                 autofocus: true,

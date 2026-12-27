@@ -33,21 +33,6 @@ enum UnlockMethod {
   }
 }
 
-enum AppUnlockMethod {
-  pattern('pattern'),
-  pin('pin');
-
-  const AppUnlockMethod(this.id);
-  final String id;
-
-  static AppUnlockMethod fromId(String? value) {
-    return AppUnlockMethod.values.firstWhere(
-      (method) => method.id == value,
-      orElse: () => AppUnlockMethod.pattern,
-    );
-  }
-}
-
 enum LongPressSector {
   topRight('top_right', 'Esquina superior derecha'),
   topLeft('top_left', 'Esquina superior izquierda'),
@@ -159,10 +144,10 @@ class LockConfig {
     this.configGuardType = 'pin',
     this.configPin = '1234',
     this.configPattern = const [0, 1, 2, 5, 8],
-    this.appLockEnabled = false,
     this.lockedApps = const [],
-    this.appUnlockMethod = AppUnlockMethod.pattern,
     this.hideNotificationsForLockedApps = true,
+    this.shieldAllApps = false,
+    this.requireUnlockOnNotificationTap = false,
     this.appColors = const {},
     this.recoveryQuestion = '',
     this.hasRecoveryQuestion = false,
@@ -173,12 +158,11 @@ class LockConfig {
     this.targetAppName = '',
     this.targetAppColorValue = 0xFF00FF41,
     this.shieldedAlerts = const [],
-    this.startRecovery = false,
     this.autoUpdateCheckEnabled = true,
     this.githubOwner = 'manueltutalcha-boop',
     this.githubRepo = 'matrix-lock-security',
-    this.appVersionName = '1.3.0',
-    this.appVersionCode = 6,
+    this.appVersionName = '1.4.0',
+    this.appVersionCode = 7,
     this.serviceRunning = false,
   });
 
@@ -205,10 +189,10 @@ class LockConfig {
   final String configGuardType;
   final String configPin;
   final List<int> configPattern;
-  final bool appLockEnabled;
   final List<String> lockedApps;
-  final AppUnlockMethod appUnlockMethod;
   final bool hideNotificationsForLockedApps;
+  final bool shieldAllApps;
+  final bool requireUnlockOnNotificationTap;
   final Map<String, int> appColors;
   final String recoveryQuestion;
   final bool hasRecoveryQuestion;
@@ -219,7 +203,6 @@ class LockConfig {
   final String targetAppName;
   final int targetAppColorValue;
   final List<ShieldedAlert> shieldedAlerts;
-  final bool startRecovery;
   final bool autoUpdateCheckEnabled;
   final String githubOwner;
   final String githubRepo;
@@ -227,7 +210,7 @@ class LockConfig {
   final int appVersionCode;
   final bool serviceRunning;
 
-  bool get isAppLockMode => lockMode == 'app_lock';
+  bool get isNotificationUnlockMode => lockMode == 'notification_unlock';
 
   factory LockConfig.fromMap(Map<Object?, Object?> map) {
     final volumeRaw = map['volumePattern'];
@@ -326,13 +309,12 @@ class LockConfig {
       configPattern: configPatternList.length < 4
           ? const [0, 1, 2, 5, 8]
           : configPatternList,
-      appLockEnabled: map['appLockEnabled'] as bool? ?? false,
       lockedApps: lockedAppsList,
-      appUnlockMethod: AppUnlockMethod.fromId(
-        map['appUnlockMethod'] as String?,
-      ),
       hideNotificationsForLockedApps:
           map['hideNotificationsForLockedApps'] as bool? ?? true,
+      shieldAllApps: map['shieldAllApps'] as bool? ?? false,
+      requireUnlockOnNotificationTap:
+          map['requireUnlockOnNotificationTap'] as bool? ?? false,
       appColors: colorsMap,
       recoveryQuestion: map['recoveryQuestion'] as String? ?? '',
       hasRecoveryQuestion: map['hasRecoveryQuestion'] as bool? ?? false,
@@ -346,12 +328,11 @@ class LockConfig {
           (map['targetAppColor'] as num?)?.toInt() ??
           ((map['matrixColor'] as num?)?.toInt() ?? 0xFF00FF41),
       shieldedAlerts: alertsList,
-      startRecovery: map['startRecovery'] as bool? ?? false,
       autoUpdateCheckEnabled: map['autoUpdateCheckEnabled'] as bool? ?? true,
       githubOwner: map['githubOwner'] as String? ?? 'manueltutalcha-boop',
       githubRepo: map['githubRepo'] as String? ?? 'matrix-lock-security',
-      appVersionName: map['appVersionName'] as String? ?? '1.3.0',
-      appVersionCode: (map['appVersionCode'] as num?)?.toInt() ?? 6,
+      appVersionName: map['appVersionName'] as String? ?? '1.4.0',
+      appVersionCode: (map['appVersionCode'] as num?)?.toInt() ?? 7,
       serviceRunning: map['serviceRunning'] as bool? ?? false,
     );
   }
@@ -380,10 +361,10 @@ class LockConfig {
     String? configGuardType,
     String? configPin,
     List<int>? configPattern,
-    bool? appLockEnabled,
     List<String>? lockedApps,
-    AppUnlockMethod? appUnlockMethod,
     bool? hideNotificationsForLockedApps,
+    bool? shieldAllApps,
+    bool? requireUnlockOnNotificationTap,
     Map<String, int>? appColors,
     String? recoveryQuestion,
     bool? hasRecoveryQuestion,
@@ -394,7 +375,6 @@ class LockConfig {
     String? targetAppName,
     int? targetAppColorValue,
     List<ShieldedAlert>? shieldedAlerts,
-    bool? startRecovery,
     bool? autoUpdateCheckEnabled,
     String? githubOwner,
     String? githubRepo,
@@ -428,11 +408,12 @@ class LockConfig {
       configGuardType: configGuardType ?? this.configGuardType,
       configPin: configPin ?? this.configPin,
       configPattern: configPattern ?? this.configPattern,
-      appLockEnabled: appLockEnabled ?? this.appLockEnabled,
       lockedApps: lockedApps ?? this.lockedApps,
-      appUnlockMethod: appUnlockMethod ?? this.appUnlockMethod,
       hideNotificationsForLockedApps:
           hideNotificationsForLockedApps ?? this.hideNotificationsForLockedApps,
+      shieldAllApps: shieldAllApps ?? this.shieldAllApps,
+      requireUnlockOnNotificationTap:
+          requireUnlockOnNotificationTap ?? this.requireUnlockOnNotificationTap,
       appColors: appColors ?? this.appColors,
       recoveryQuestion: recoveryQuestion ?? this.recoveryQuestion,
       hasRecoveryQuestion: hasRecoveryQuestion ?? this.hasRecoveryQuestion,
@@ -444,7 +425,6 @@ class LockConfig {
       targetAppName: targetAppName ?? this.targetAppName,
       targetAppColorValue: targetAppColorValue ?? this.targetAppColorValue,
       shieldedAlerts: shieldedAlerts ?? this.shieldedAlerts,
-      startRecovery: startRecovery ?? this.startRecovery,
       autoUpdateCheckEnabled:
           autoUpdateCheckEnabled ?? this.autoUpdateCheckEnabled,
       githubOwner: githubOwner ?? this.githubOwner,
@@ -479,10 +459,10 @@ class LockConfig {
     'configGuardType': configGuardType,
     'configPin': configPin,
     'configPattern': configPattern,
-    'appLockEnabled': appLockEnabled,
     'lockedApps': lockedApps,
-    'appUnlockMethod': appUnlockMethod.id,
     'hideNotificationsForLockedApps': hideNotificationsForLockedApps,
+    'shieldAllApps': shieldAllApps,
+    'requireUnlockOnNotificationTap': requireUnlockOnNotificationTap,
     'appColors': appColors,
     'biometricRecoveryEnabled': biometricRecoveryEnabled,
     'autoUpdateCheckEnabled': autoUpdateCheckEnabled,
@@ -492,23 +472,16 @@ class LockConfig {
 }
 
 class ShortcutStatus {
-  const ShortcutStatus({this.deviceLock = true, this.appLock = true});
+  const ShortcutStatus({this.deviceLock = true});
 
   final bool deviceLock;
-  final bool appLock;
 
   factory ShortcutStatus.fromMap(Map<Object?, Object?> map) {
-    return ShortcutStatus(
-      deviceLock: map['deviceLock'] as bool? ?? true,
-      appLock: map['appLock'] as bool? ?? true,
-    );
+    return ShortcutStatus(deviceLock: map['deviceLock'] as bool? ?? true);
   }
 
-  ShortcutStatus copyWith({bool? deviceLock, bool? appLock}) {
-    return ShortcutStatus(
-      deviceLock: deviceLock ?? this.deviceLock,
-      appLock: appLock ?? this.appLock,
-    );
+  ShortcutStatus copyWith({bool? deviceLock}) {
+    return ShortcutStatus(deviceLock: deviceLock ?? this.deviceLock);
   }
 }
 
@@ -518,8 +491,8 @@ class PermissionStatus {
     this.notifications = false,
     this.installPackages = false,
     this.batteryIgnored = false,
-    this.accessibility = false,
     this.notificationListener = false,
+    this.notificationListenerConnected = false,
     this.biometricAvailable = false,
     this.serviceRunning = false,
   });
@@ -528,10 +501,17 @@ class PermissionStatus {
   final bool notifications;
   final bool installPackages;
   final bool batteryIgnored;
-  final bool accessibility;
   final bool notificationListener;
+  final bool notificationListenerConnected;
   final bool biometricAvailable;
   final bool serviceRunning;
+
+  int get grantedCoreCount =>
+      (overlay ? 1 : 0) +
+      (notifications ? 1 : 0) +
+      (notificationListener ? 1 : 0) +
+      (installPackages ? 1 : 0) +
+      (batteryIgnored ? 1 : 0);
 
   factory PermissionStatus.fromMap(Map<Object?, Object?> map) {
     return PermissionStatus(
@@ -539,8 +519,9 @@ class PermissionStatus {
       notifications: map['notifications'] as bool? ?? false,
       installPackages: map['installPackages'] as bool? ?? false,
       batteryIgnored: map['batteryIgnored'] as bool? ?? false,
-      accessibility: map['accessibility'] as bool? ?? false,
       notificationListener: map['notificationListener'] as bool? ?? false,
+      notificationListenerConnected:
+          map['notificationListenerConnected'] as bool? ?? false,
       biometricAvailable: map['biometricAvailable'] as bool? ?? false,
       serviceRunning: map['serviceRunning'] as bool? ?? false,
     );
@@ -575,9 +556,9 @@ class UpdateInfo {
   factory UpdateInfo.fromMap(Map<Object?, Object?> map) {
     return UpdateInfo(
       available: map['available'] as bool? ?? false,
-      currentVersion: map['currentVersion'] as String? ?? '1.3.0',
-      currentCode: (map['currentCode'] as num?)?.toInt() ?? 6,
-      latestVersion: map['latestVersion'] as String? ?? '1.3.0',
+      currentVersion: map['currentVersion'] as String? ?? '1.4.0',
+      currentCode: (map['currentCode'] as num?)?.toInt() ?? 7,
+      latestVersion: map['latestVersion'] as String? ?? '1.4.0',
       releaseNotes: map['releaseNotes'] as String? ?? '',
       downloadUrl: map['downloadUrl'] as String? ?? '',
       htmlUrl: map['htmlUrl'] as String? ?? '',

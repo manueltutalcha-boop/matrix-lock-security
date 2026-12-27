@@ -24,10 +24,12 @@ class LockService : Service() {
         const val SERVICE_CHANNEL_ID = "matrix_service_low"
         const val FULLSCREEN_CHANNEL_ID = "matrix_fullscreen_alert"
         const val UPDATES_CHANNEL_ID = "matrix_updates_channel"
-        const val SHIELD_MSG_CHANNEL_ID = "matrix_shield_msg_channel"
-        const val SHIELD_CALL_CHANNEL_ID = "matrix_shield_call_channel"
+        const val SHIELD_MSG_CHANNEL_ID = "matrix_shield_msg_v2"
+        const val SHIELD_CALL_CHANNEL_ID = "matrix_shield_call_v2"
         private const val LEGACY_CHANNEL_ID = "matrix_channel"
         private const val LEGACY_HIGH_CHANNEL_ID = "matrix_screensaver_high_channel"
+        private const val LEGACY_SHIELD_MSG_CHANNEL_ID = "matrix_shield_msg_channel"
+        private const val LEGACY_SHIELD_CALL_CHANNEL_ID = "matrix_shield_call_channel"
 
         const val FOREGROUND_NOTIFICATION_ID = 1
         const val FULL_SCREEN_NOTIFICATION_ID = 2
@@ -67,9 +69,20 @@ class LockService : Service() {
                 (SystemClock.elapsedRealtime() - lastUnlockElapsedMs) < UNLOCK_COOLDOWN_MS
         }
 
-        fun syncServiceState(context: Context, enabled: Boolean) {
+        /**
+         * Keeps the ultra-light foreground service alive whenever either Screen Lock OR
+         * Notification Privacy Shield is active, preventing Xiaomi HyperOS / OEMs from
+         * killing the process and unbinding NotificationShieldService.
+         */
+        fun shouldRun(config: LockConfig): Boolean {
+            val shieldActive = config.hideNotificationsForLockedApps &&
+                (config.shieldAllApps || config.lockedApps.isNotEmpty())
+            return config.serviceEnabled || shieldActive
+        }
+
+        fun syncServiceState(context: Context, config: LockConfig) {
             val serviceIntent = Intent(context, LockService::class.java)
-            if (enabled) {
+            if (shouldRun(config)) {
                 try {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                         context.startForegroundService(serviceIntent)
@@ -89,13 +102,15 @@ class LockService : Service() {
                 val notificationManager = context.getSystemService(NotificationManager::class.java) ?: return
                 notificationManager.deleteNotificationChannel(LEGACY_CHANNEL_ID)
                 notificationManager.deleteNotificationChannel(LEGACY_HIGH_CHANNEL_ID)
+                notificationManager.deleteNotificationChannel(LEGACY_SHIELD_MSG_CHANNEL_ID)
+                notificationManager.deleteNotificationChannel(LEGACY_SHIELD_CALL_CHANNEL_ID)
 
                 val serviceChannel = NotificationChannel(
                     SERVICE_CHANNEL_ID,
                     "Servicio Matrix Lock",
                     NotificationManager.IMPORTANCE_LOW
                 ).apply {
-                    description = "Notificación discreta mientras la protección de pantalla está activa."
+                    description = "Mantiene activa la protección de pantalla y el escudo de notificaciones privadas."
                     setShowBadge(false)
                     setSound(null, null)
                     enableVibration(false)
@@ -106,7 +121,7 @@ class LockService : Service() {
                     "Activación de Pantalla de Bloqueo",
                     NotificationManager.IMPORTANCE_HIGH
                 ).apply {
-                    description = "Usado como respaldo para mostrar el bloqueo cuando no hay permiso de superposición."
+                    description = "Respaldo para mostrar el bloqueo cuando no hay permiso de superposición."
                     lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                     setSound(null, null)
                     enableVibration(false)
@@ -122,20 +137,24 @@ class LockService : Service() {
 
                 val shieldMsgChannel = NotificationChannel(
                     SHIELD_MSG_CHANNEL_ID,
-                    "Notificaciones privadas",
-                    NotificationManager.IMPORTANCE_DEFAULT
+                    "Notificaciones privadas (mensajes)",
+                    NotificationManager.IMPORTANCE_HIGH
                 ).apply {
-                    description = "Muestra alertas ocultas con el color de cada app protegida."
+                    description = "Muestra alertas privadas solo con \"Notificación\" y el color de cada app."
                     lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                    enableLights(true)
+                    enableVibration(true)
                 }
 
                 val shieldCallChannel = NotificationChannel(
                     SHIELD_CALL_CHANNEL_ID,
-                    "Llamadas privadas (punto intermitente)",
+                    "Notificaciones privadas (llamadas)",
                     NotificationManager.IMPORTANCE_HIGH
                 ).apply {
-                    description = "Avisa llamadas de apps protegidas con punto de color parpadeante."
+                    description = "Avisa llamadas de apps protegidas con punto de color intermitente."
                     lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                    enableLights(true)
+                    enableVibration(true)
                 }
 
                 notificationManager.createNotificationChannel(serviceChannel)
@@ -153,23 +172,28 @@ class LockService : Service() {
         super.onCreate()
         isRunning = true
         ensureNotificationChannels(this)
-        promoteToForeground()
+        promoteToForeground(LockConfigStore.load(this))
         NotificationShieldService.requestRebindIfPermitted(this)
 
         receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 val config = LockConfigStore.load(context)
-                if (!config.serviceEnabled) {
+                if (!shouldRun(config)) {
                     stopSelf()
                     return
                 }
 
+                // Self-heal NotificationShieldService if HyperOS unbound it in background
+                if (config.hideNotificationsForLockedApps && !NotificationShieldService.isConnected) {
+                    NotificationShieldService.requestRebindIfPermitted(context)
+                }
+
+                if (!config.serviceEnabled) {
+                    return
+                }
+
                 when (intent.action) {
-                    Intent.ACTION_SCREEN_OFF -> {
-                        AppLockOverlayController.dismiss(context)
-                        AppLockSessionManager.clearAll()
-                        armSession()
-                    }
+                    Intent.ACTION_SCREEN_OFF -> armSession()
                     Intent.ACTION_SCREEN_ON -> {
                         if (!config.triggerOnScreenOn ||
                             !isSessionArmed ||
@@ -197,6 +221,7 @@ class LockService : Service() {
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
             addAction(Intent.ACTION_POWER_CONNECTED)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -269,11 +294,12 @@ class LockService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val config = LockConfigStore.load(this)
-        if (!config.serviceEnabled) {
+        if (!shouldRun(config)) {
             stopSelf()
             return START_NOT_STICKY
         }
-        promoteToForeground()
+        promoteToForeground(config)
+        NotificationShieldService.requestRebindIfPermitted(this)
         return START_STICKY
     }
 
@@ -289,7 +315,7 @@ class LockService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun promoteToForeground() {
+    private fun promoteToForeground(config: LockConfig) {
         val configIntent = Intent(this, MainActivity::class.java).apply {
             action = Intent.ACTION_MAIN
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -302,9 +328,18 @@ class LockService : Service() {
             pendingIntentFlags
         )
 
+        val subtitle = when {
+            config.serviceEnabled && config.hideNotificationsForLockedApps ->
+                "Bloqueo de pantalla y notificaciones privadas activos"
+            config.hideNotificationsForLockedApps ->
+                "Escudo de notificaciones privadas activo"
+            else ->
+                "Protector de pantalla activo • Toca para configurar"
+        }
+
         val notification = NotificationCompat.Builder(this, SERVICE_CHANNEL_ID)
             .setContentTitle("Matrix Lock Activo")
-            .setContentText("Toca para abrir la configuración")
+            .setContentText(subtitle)
             .setSmallIcon(android.R.drawable.ic_secure)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)

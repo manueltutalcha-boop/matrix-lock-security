@@ -69,28 +69,12 @@
             </intent-filter>
         </activity-alias>
 
-        <!-- Lightweight target for App Lock Shortcut -->
+        <!-- Transparent handler when tapping a private disguised notification -->
         <activity
-            android:name=".AppLockShortcutActivity"
-            android:label="Bloquear Apps"
-            android:icon="@mipmap/ic_launcher_applock"
-            android:exported="true"
+            android:name=".ShieldOpenActivity"
+            android:exported="false"
             android:excludeFromRecents="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-
-        <!-- Toggleable Launcher Icon 3: App Lock Quick Access -->
-        <activity-alias
-            android:name=".AppLockLauncherAlias"
-            android:targetActivity=".AppLockShortcutActivity"
-            android:label="Bloquear Apps"
-            android:icon="@mipmap/ic_launcher_applock"
-            android:enabled="true"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity-alias>
 
         <service
             android:name=".LockService"
@@ -99,20 +83,7 @@
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Monitors screen wake and power connection events to display the interactive OLED Matrix lock screen." />
-        </service>
-
-        <service
-            android:name=".AppLockAccessibilityService"
-            android:label="Matrix Lock — Bloqueo de Apps"
-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
-            android:exported="false">
-            <intent-filter>
-                <action android:name="android.accessibilityservice.AccessibilityService" />
-            </intent-filter>
-            <meta-data
-                android:name="android.accessibilityservice"
-                android:resource="@xml/accessibility_service_config" />
+                android:value="Monitors screen wake, power events, and keeps the private notification shield bound." />
         </service>
 
         <service

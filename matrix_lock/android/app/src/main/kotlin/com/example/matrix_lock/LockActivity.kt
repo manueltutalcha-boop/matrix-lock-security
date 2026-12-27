@@ -36,10 +36,9 @@ class LockActivity : FlutterFragmentActivity() {
         const val EXTRA_TARGET_PACKAGE = "extra_target_package"
         const val EXTRA_LAUNCH_ON_UNLOCK = "extra_launch_on_unlock"
         const val EXTRA_SHIELD_NOTIF_ID = "extra_shield_notif_id"
-        const val EXTRA_START_RECOVERY = "extra_start_recovery"
 
         const val MODE_SCREEN_LOCK = "screen_lock"
-        const val MODE_APP_LOCK = "app_lock"
+        const val MODE_NOTIFICATION_UNLOCK = "notification_unlock"
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -60,7 +59,6 @@ class LockActivity : FlutterFragmentActivity() {
     private var targetPackage: String? = null
     private var launchTargetOnUnlock: Boolean = false
     private var shieldNotifId: Int = -1
-    private var startRecoveryOnOpen: Boolean = false
 
     private var isSessionUnlocked = false
     private var biometricPromptActive = false
@@ -85,7 +83,6 @@ class LockActivity : FlutterFragmentActivity() {
     }
 
     private fun applyIntentState(intent: Intent?, fromOnCreate: Boolean) {
-        AppLockOverlayController.dismiss(this)
         val fromLockService = intent?.getBooleanExtra(LockService.EXTRA_FROM_LOCK_SERVICE, false) == true
         val incomingMode = intent?.getStringExtra(EXTRA_LOCK_MODE) ?: MODE_SCREEN_LOCK
 
@@ -102,14 +99,13 @@ class LockActivity : FlutterFragmentActivity() {
         targetPackage = intent?.getStringExtra(EXTRA_TARGET_PACKAGE)?.takeIf { it.isNotBlank() }
         launchTargetOnUnlock = intent?.getBooleanExtra(EXTRA_LAUNCH_ON_UNLOCK, false) == true
         shieldNotifId = intent?.getIntExtra(EXTRA_SHIELD_NOTIF_ID, -1) ?: -1
-        startRecoveryOnOpen = intent?.getBooleanExtra(EXTRA_START_RECOVERY, false) == true
 
         activeConfig = LockConfigStore.load(this)
         if (lockMode == MODE_SCREEN_LOCK && !fromLockService) {
             LockService.armSession()
         }
 
-        if (fromOnCreate || isSessionUnlocked || lockMode == MODE_APP_LOCK) {
+        if (fromOnCreate || isSessionUnlocked || lockMode == MODE_NOTIFICATION_UNLOCK) {
             isSessionUnlocked = false
             bringToFrontAttempts = 0
             volumeKeyHistory.clear()
@@ -194,32 +190,21 @@ class LockActivity : FlutterFragmentActivity() {
             super.onBackPressed()
             return
         }
-        if (lockMode == MODE_APP_LOCK) {
-            // Safely exit to Home so the locked app beneath stays protected
-            navigateHomeFromAppLock()
+        if (lockMode == MODE_NOTIFICATION_UNLOCK) {
+            cancelNotificationUnlock()
         }
     }
 
-    private fun navigateHomeFromAppLock() {
+    private fun cancelNotificationUnlock() {
         isSessionUnlocked = true
-        AppLockSessionManager.clearAll()
-        val homeIntent = Intent(Intent.ACTION_MAIN).apply {
-            addCategory(Intent.CATEGORY_HOME)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        try {
-            startActivity(homeIntent)
-        } catch (_: Exception) {
-            moveTaskToBack(true)
-        }
+        moveTaskToBack(true)
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        if (isSessionUnlocked || lockMode == MODE_APP_LOCK) {
+        if (isSessionUnlocked || lockMode == MODE_NOTIFICATION_UNLOCK) {
             return super.dispatchTouchEvent(ev)
         }
 
-        // Allow touch when active shielded alerts are visible on screen lock or touch unlock is configured
         if (activeConfig.unlockMethod == LockConfig.UNLOCK_VOLUME &&
             HiddenNotificationRegistry.getActiveAlerts().isEmpty()
         ) {
@@ -244,7 +229,7 @@ class LockActivity : FlutterFragmentActivity() {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val keyCode = event.keyCode
         if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
-            if (lockMode == MODE_APP_LOCK || isCallActive()) {
+            if (lockMode == MODE_NOTIFICATION_UNLOCK || isCallActive()) {
                 return super.dispatchKeyEvent(event)
             }
             if (activeConfig.unlockMethod == LockConfig.UNLOCK_VOLUME &&
@@ -332,9 +317,8 @@ class LockActivity : FlutterFragmentActivity() {
             }
         }
 
-        if (lockMode == MODE_APP_LOCK && !targetPackage.isNullOrBlank()) {
+        if (lockMode == MODE_NOTIFICATION_UNLOCK && !targetPackage.isNullOrBlank()) {
             val pkg = targetPackage!!
-            AppLockSessionManager.markUnlocked(pkg, launchedFromExternal = launchTargetOnUnlock)
             NotificationShieldService.stopBlinking(pkg)
             if (shieldNotifId >= 0) {
                 getSystemService(NotificationManager::class.java)?.cancel(shieldNotifId)
@@ -367,6 +351,7 @@ class LockActivity : FlutterFragmentActivity() {
                 }
             }
 
+            LockService.onSessionUnlocked()
             clearShowWhenLockedFlags()
             val keyguardManager = getSystemService(KeyguardManager::class.java)
             if (launchTargetOnUnlock &&
@@ -416,14 +401,14 @@ class LockActivity : FlutterFragmentActivity() {
                         unlockSession()
                         result.success(true)
                     }
-                    "cancelAppLock" -> {
-                        navigateHomeFromAppLock()
+                    "cancelNotificationUnlock" -> {
+                        cancelNotificationUnlock()
                         result.success(true)
                     }
                     "openShieldedAlert" -> {
                         val pkg = call.arguments as? String
                         if (!pkg.isNullOrBlank()) {
-                            lockMode = MODE_APP_LOCK
+                            lockMode = MODE_NOTIFICATION_UNLOCK
                             targetPackage = pkg
                             launchTargetOnUnlock = true
                             shieldNotifId = NotificationShieldService.notificationIdFor(pkg)
@@ -448,10 +433,6 @@ class LockActivity : FlutterFragmentActivity() {
                             biometricPromptActive = false
                             result.success(mapOf("success" to success, "error" to error))
                         }
-                    }
-                    "consumeStartRecovery" -> {
-                        startRecoveryOnOpen = false
-                        result.success(true)
                     }
                     "resetCredentials" -> {
                         val args = call.arguments as? Map<*, *>
@@ -494,7 +475,6 @@ class LockActivity : FlutterFragmentActivity() {
             put("targetAppColor", resolvedAppColor)
             put("shieldedAlerts", HiddenNotificationRegistry.getActiveAlerts())
             put("biometricAvailable", BiometricHelper.canAuthenticate(this@LockActivity))
-            put("startRecovery", startRecoveryOnOpen)
         }
     }
 
@@ -547,7 +527,7 @@ class LockActivity : FlutterFragmentActivity() {
 
     private fun applyDisplayOptimization() {
         window.attributes = window.attributes.apply {
-            if (lockMode == MODE_APP_LOCK) {
+            if (lockMode == MODE_NOTIFICATION_UNLOCK) {
                 screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
             } else {
                 val b = activeConfig.lockBrightness.toFloat()
@@ -559,7 +539,7 @@ class LockActivity : FlutterFragmentActivity() {
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 preferredRefreshRate = when {
-                    lockMode == MODE_APP_LOCK -> 0f
+                    lockMode == MODE_NOTIFICATION_UNLOCK -> 0f
                     activeConfig.backgroundMode == LockConfig.MODE_MATRIX ->
                         activeConfig.targetFps.toFloat().coerceIn(15f, 60f)
                     else -> 24f
